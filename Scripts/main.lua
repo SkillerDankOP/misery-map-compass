@@ -84,7 +84,8 @@ local settings = Hub.settings({
 })
 
 local DEATH_HOOK = "/Game/SurvivalGameKitV2/Blueprints/Characters/BP_SGKMasterCharacter.BP_SGKMasterCharacter_C:OnDied"
-local MARK_LIMIT, BASE_SPREAD, PLACES_SECONDS, SLOT_SECONDS, MARKER_SECONDS, REACH_SHARE = 9, 4000, 5, 5, 0.1, 0.75
+local MARK_LIMIT, BASE_SPREAD, PLACES_SECONDS, SLOT_SECONDS, MARKER_SECONDS, REACH_SHARE = 9, 4000, 5, 5, 0.25, 0.75
+local MENU_TICKS, OBJECT_SECONDS = 5, 0.5
 
 local state = { player = nil, marks = nil, slot = nil, slotAt = -100, places = {}, placesAt = -100, base = nil, markersAt = -100, list = {}, hooked = false, resized = true }
 
@@ -98,10 +99,20 @@ local function playerInventory()
     end
 end
 
+local function cached(name, read)
+    local now = os.clock()
+    local value = state[name]
+    if valid(value) and now - (state[name .. "At"] or -100) < OBJECT_SECONDS then return value end
+    value = read()
+    state[name], state[name .. "At"] = valid(value) and value or nil, now
+    return state[name]
+end
+
 local function playerPawn()
-    local player = playerInventory()
-    local pawn = player and try(function() return player.SGKCharacter end)
-    if valid(pawn) then return pawn end
+    return cached("pawnObject", function()
+        local player = playerInventory()
+        return player and try(function() return player.SGKCharacter end)
+    end)
 end
 
 local function saveSlot()
@@ -255,7 +266,7 @@ local LOOT_COLORS = {
     full = { R = 0.95, G = 0.8, B = 0.35, A = 0.95 },
     empty = { R = 0.5, G = 0.5, B = 0.5, A = 0.6 },
 }
-local EXIT_REACH, OUTDOOR_HEIGHT, INDOOR_HEIGHT = 80000, 1000, 400
+local EXIT_REACH, OUTDOOR_HEIGHT, INDOOR_HEIGHT, TICK_SECONDS = 80000, 1000, 400, 1 / 120
 
 local function markers(here)
     local list = {}
@@ -363,7 +374,7 @@ end
 
 local function tick()
     local player = playerInventory()
-    local hud = player and try(function() return player.PlayerHUD end)
+    local hud = player and cached("hudObject", function() return try(function() return player.PlayerHUD end) end)
     local pawn = playerPawn()
     if not valid(hud) or not pawn then
         if state.world then
@@ -380,10 +391,15 @@ local function tick()
     hookDeath()
     if not valid(state.gameplay) then state.gameplay = StaticFindObject("/Script/Engine.Default__GameplayStatics") end
     local gameplay = state.gameplay
-    local paused = valid(gameplay) and try(function() return gameplay:IsGamePaused(pawn) end) == true
-    local menuOpen = paused or try(function() return player.InventoryOpen end) == true
+    state.ticks = (state.ticks or 0) + 1
+    if state.ticks % MENU_TICKS == 1 or state.menuOpen == nil or BigMap.isOpen() or state.toggleMap then
+        local paused = valid(gameplay) and try(function() return gameplay:IsGamePaused(pawn) end) == true
+        state.inventoryOpen = try(function() return player.InventoryOpen end) == true
+        state.menuOpen = paused or state.inventoryOpen
+    end
+    local menuOpen = state.menuOpen
     local here = try(function() return pawn:K2_GetActorLocation() end)
-    local controller = try(function() return pawn:GetController() end)
+    local controller = cached("controllerObject", function() return try(function() return pawn:GetController() end) end)
     local rotation = valid(controller) and try(function() return controller:GetControlRotation() end)
     if not here or not rotation then
         BigMap.close()
@@ -399,8 +415,7 @@ local function tick()
     local showing = View.step(hud, pawn, options, T)
     if not showing and not open then
         Tiles.save()
-        local inventoryOpen = try(function() return player.InventoryOpen end) == true
-        if state.slot and inventoryOpen then Scan.update(here, os.clock(), state.slot, true, false) end
+        if state.slot and state.inventoryOpen then Scan.update(here, os.clock(), state.slot, true, false) end
         return
     end
     local facing = rotation.Yaw
@@ -413,7 +428,7 @@ local function tick()
     if not state.slot then return end
     local reach = settings.map_range * 100 * REACH_SHARE
     Tiles.update(hud, pawn, here, reach, state.slot, now)
-    Scan.update(here, now, state.slot, try(function() return player.InventoryOpen end) == true, settings.creature_markers)
+    Scan.update(here, now, state.slot, state.inventoryOpen == true, settings.creature_markers)
     if Tiles.needsGeneration() and Scan.ready() then Tiles.checkGeneration(Scan.fingerprints(Tiles.REGION)) end
     if open then
         local center, wide = BigMap.center(), BigMap.reach()
@@ -428,7 +443,11 @@ local function tick()
 end
 
 local reported = false
+local lastTick = -100
 LoopInGameThreadAfterFrames(1, function()
+    local now = os.clock()
+    if now - lastTick < TICK_SECONDS then return end
+    lastTick = now
     local ok, problem = pcall(tick)
     if not ok and not reported then
         reported = true

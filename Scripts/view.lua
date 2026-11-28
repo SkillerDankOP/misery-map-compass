@@ -226,10 +226,16 @@ local function show(widget, visible)
     pcall(function() widget:SetVisibility(visible and PASS_THROUGH or COLLAPSED) end)
 end
 
+local function setPosition(slot, position)
+    slot:SetPosition(position)
+end
+
 local function moveTo(entry, x, y)
     if entry.x and math.abs(entry.x - x) < PIXEL_SLACK and math.abs(entry.y - y) < PIXEL_SLACK then return end
     entry.x, entry.y = x, y
-    pcall(function() entry.slot:SetPosition({ X = x, Y = y }) end)
+    entry.position = entry.position or {}
+    entry.position.X, entry.position.Y = x, y
+    pcall(setPosition, entry.slot, entry.position)
 end
 
 local function layoutCompass(compass, view)
@@ -363,11 +369,19 @@ function View.updateMap(here, yaw, rangeMeters, tiles, tileSize, markers, facing
     local width = rangeMeters * 100
     local scale = map.area / width
     local anchorX, anchorY = math.floor(here.X / tileSize) * tileSize, math.floor(here.Y / tileSize) * tileSize
-    local signature = {}
-    for _, tile in ipairs(tiles) do signature[#signature + 1] = tile.key end
-    local layout = table.concat(signature, ",") .. "|" .. anchorX .. "|" .. anchorY .. "|" .. scale
-    if map.layout ~= layout then
-        map.layout = layout
+    local same = map.layout and map.layout.count == #tiles and map.layout.anchorX == anchorX and map.layout.anchorY == anchorY and map.layout.scale == scale
+    if same then
+        for index, tile in ipairs(tiles) do
+            if map.layout.keys[index] ~= tile.key then
+                same = false
+                break
+            end
+        end
+    end
+    if not same then
+        local keys = {}
+        for index, tile in ipairs(tiles) do keys[index] = tile.key end
+        map.layout = { count = #tiles, anchorX = anchorX, anchorY = anchorY, scale = scale, keys = keys }
         layoutTiles(map, tiles, anchorX, anchorY, scale, tileSize)
         map.panX = nil
     end

@@ -4,7 +4,7 @@ local UI = Hub.ui
 local valid, try = UI.valid, UI.try
 
 local SCAN_SECONDS, OPEN_SECONDS, RESOLVE_PER_FRAME, CREATURES_PER_FRAME = 5, 0.3, 12, 4
-local SCAN_PER_FRAME, BODIES_PER_FRAME = 40, 2
+local SCAN_PER_FRAME, BODIES_PER_FRAME, BODY_TICKS = 40, 2, 10
 local CREATURE_REACH = 8000
 local STORAGE_CLASS = "/Game/SurvivalGameKitV2/Blueprints/BuildParts/BP_MasterStorageBuildPart.BP_MasterStorageBuildPart_C"
 local OCCUPIED = "Occupied_7_0F396F8C4E8A3B8E24C3BF9D4E366AAC"
@@ -254,7 +254,8 @@ function Scan.update(here, now, slot, inventoryOpen, creatures)
     end
     if state.job then stepScan() end
     drainQueue()
-    checkBodies()
+    state.ticks = (state.ticks or 0) + 1
+    if state.ticks % BODY_TICKS == 0 then checkBodies() end
     if creatures then trackCreatures(here) end
     if inventoryOpen and now - state.openAt >= OPEN_SECONDS then
         state.openAt = now
