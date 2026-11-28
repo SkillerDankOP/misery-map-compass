@@ -17,6 +17,7 @@ A live mini-map and a compass bar, so you always know where home is.
 - The mini-map is drawn unlit so it stays readable at night. It never shows people or creatures.
 - Marks are saved per save slot in %LOCALAPPDATA%\MISERY\Saved\MiseryMods.MiseryMap.marks-<slot>.txt
 - The mini-map renders the scene a few times a second; lower the refresh rate on slower PCs.
+- For modders: other Hub mods can put their own markers on the compass and mini-map; see the [modding guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/modding.md).
 - Tested in single-player. Co-op is untested.
 
 ## Source and issues

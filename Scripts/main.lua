@@ -158,16 +158,48 @@ local function findBase()
     return best
 end
 
+local EXTERNAL_LIMIT = 64
+local external, externalCount = {}, 0
+
+local function cleanColor(color)
+    if type(color) ~= "table" then return nil end
+    local red, green, blue = tonumber(color.R), tonumber(color.G), tonumber(color.B)
+    if not (red and green and blue) then return nil end
+    return { R = red, G = green, B = blue, A = tonumber(color.A) or 1 }
+end
+
+local function addMarker(key, spot, label, color)
+    if type(key) ~= "string" or key == "" or type(spot) ~= "table" then return false end
+    local x, y, z = tonumber(spot.X), tonumber(spot.Y), tonumber(spot.Z) or 0
+    if not x or not y then return false end
+    if not external[key] then
+        if externalCount >= EXTERNAL_LIMIT then return false end
+        externalCount = externalCount + 1
+    end
+    external[key] = { X = x, Y = y, Z = z, label = tostring(label or key), color = cleanColor(color) }
+    return true
+end
+
+local function removeMarker(key)
+    if external[key] then
+        external[key] = nil
+        externalCount = externalCount - 1
+    end
+end
+
+Hub.share({ addMarker = addMarker, removeMarker = removeMarker })
+
 local function markers(here)
     local list = {}
-    local function add(key, kind, spot, name)
+    local function add(key, kind, spot, name, color)
         local dx, dy = spot.X - here.X, spot.Y - here.Y
         local meters = math.floor(math.sqrt(dx * dx + dy * dy + (spot.Z - here.Z) ^ 2) / 100 + 0.5)
         list[#list + 1] = {
-            key = key, kind = kind, X = spot.X, Y = spot.Y, Z = spot.Z,
+            key = key, kind = kind, X = spot.X, Y = spot.Y, Z = spot.Z, color = color,
             bearing = math.deg(math.atan(dy, dx)), text = string.format(T("%s %dm"), name, meters),
         }
     end
+    for key, marker in pairs(external) do add("ext:" .. key, "external", marker, marker.label, marker.color) end
     local base = findBase()
     if base then add("base", "base", base, T("Base")) end
     local marks = loadMarks()

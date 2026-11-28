@@ -229,15 +229,18 @@ local function layoutCompass(compass, view)
     compass.yaw = nil
 end
 
-local function markerLabel(compass, kind)
-    local marker = compass.markers[kind]
-    if marker and valid(marker.block) then return marker end
-    local color = COLORS[kind:match("^%a+")] or COLORS.mark
-    local block = label(compass.hud, compass.t.text, "", color, TICK_FONT_SHARE)
+local function colorOf(marker)
+    return marker.color or COLORS[marker.kind] or COLORS.mark
+end
+
+local function markerLabel(compass, marker)
+    local entry = compass.markers[marker.key]
+    if entry and valid(entry.block) then return entry end
+    local block = label(compass.hud, compass.t.text, "", colorOf(marker), TICK_FONT_SHARE)
     if not block then return nil end
-    marker = { block = block, slot = addTo(compass.root, block, 0.5, 0, true), text = "" }
-    compass.markers[kind] = marker
-    return marker
+    entry = { block = block, slot = addTo(compass.root, block, 0.5, 0, true), text = "" }
+    compass.markers[marker.key] = entry
+    return entry
 end
 
 function View.updateCompass(yaw, markers)
@@ -259,7 +262,7 @@ function View.updateCompass(yaw, markers)
     end
     local used = {}
     for _, marker in ipairs(markers) do
-        local entry = markerLabel(compass, marker.key)
+        local entry = markerLabel(compass, marker)
         if entry then
             used[marker.key] = true
             if entry.text ~= marker.text then
@@ -289,15 +292,14 @@ local function layoutMap(map, view, sizeShare)
     end
 end
 
-local function mapDot(map, key)
-    local entry = map.dots[key]
+local function mapDot(map, marker)
+    local entry = map.dots[marker.key]
     if entry and valid(entry.image) then return entry end
-    local color = COLORS[key:match("^%a+")] or COLORS.mark
-    local image = dot(map.hud, color, 45)
+    local image = dot(map.hud, colorOf(marker), 45)
     if not image then return nil end
     entry = { image = image, slot = addTo(map.root, image, 0.5, 0.5, false) }
     if entry.slot and map.dotSize then place(entry.slot, 0, 0, map.dotSize, map.dotSize) end
-    map.dots[key] = entry
+    map.dots[marker.key] = entry
     return entry
 end
 
@@ -369,7 +371,7 @@ function View.captureMap(pawn, here, yaw, rangeMeters, markers, facing)
     local limit = area / 2 - map.dotSize / 2
     local used = {}
     for _, marker in ipairs(markers) do
-        local entry = mapDot(map, marker.key)
+        local entry = mapDot(map, marker)
         if entry and entry.slot then
             used[marker.key] = true
             local dx, dy = marker.X - here.X, marker.Y - here.Y
