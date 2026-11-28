@@ -9,25 +9,24 @@ local COLORS = {
     mark = { R = 0.95, G = 0.75, B = 0.3, A = 1 },
     death = { R = 0.9, G = 0.32, B = 0.25, A = 1 },
     tick = { R = 1, G = 1, B = 1, A = 0.4 },
+    exit = { R = 0.4, G = 0.82, B = 0.95, A = 1 },
+    place = { R = 0.75, G = 0.85, B = 1, A = 0.95 },
+    hazard = { R = 0.72, G = 0.45, B = 0.95, A = 0.9 },
+    body = { R = 0.8, G = 0.55, B = 0.45, A = 0.85 },
+    hostile = { R = 1, G = 0.2, B = 0.15, A = 1 },
+    person = { R = 0.95, G = 0.55, B = 0.5, A = 0.95 },
+    animal = { R = 0.95, G = 0.7, B = 0.3, A = 0.95 },
 }
-local COLLAPSED, PASS_THROUGH = 1, 3
+local SMALL_SHARE = 0.6
+local COLLAPSED, PASS_THROUGH, CLIP_TO_BOUNDS = 1, 3, 1
 local MARGIN_SHARE, INSET_SHARE, DOT_SHARE, HEADING_SHARE = 0.025, 0.035, 0.05, 0.09
 local COMPASS_WIDTH_SHARE, COMPASS_HEIGHT_FONTS, COMPASS_SPAN, TICK_STEP, TICK_FONT_SHARE = 0.34, 2.4, 180, 15, 0.7
-local TARGET_SIZE, TARGET_FORMAT, ORTHOGRAPHIC, FINAL_COLOR_HDR = 384, 3, 1, 8
-local HIDDEN_FLAGS = {
-    "Lighting", "PostProcessing", "Fog", "VolumetricFog", "Atmosphere", "Particles", "InstancedGrass", "Decals", "Translucency",
-    "DynamicShadows", "AmbientOcclusion", "SkyLighting", "Bloom", "AntiAliasing", "TemporalAA", "MotionBlur",
-    "ScreenSpaceReflections", "LumenGlobalIllumination", "LumenReflections", "DistanceFieldAO", "ContactShadows",
-    "VolumetricLightmap", "ReflectionEnvironment", "SkeletalMeshes",
-}
-local LOD_FACTOR = 3
-local CEILING_REACH, CEILING_MIN, CEILING_GAP, SKY_HEIGHT, TRACE_CHANNEL = 1200, 100, 5, 4000, 0
+local STRIP_FROM, STRIP_TO = -90, 450
+local PIXEL_SLACK, ANGLE_SLACK = 0.25, 0.1
 local SCREEN_CHECK_SECONDS = 1
 local HEADINGS = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }
-local NO_COLOR = { R = 0, G = 0, B = 0, A = 0 }
-local IDENTITY = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = 0, Y = 0, Z = 0 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
 
-local state = { hud = nil, compass = nil, map = nil, capture = nil, pawn = nil, target = nil, screen = nil }
+local state = { hud = nil, compass = nil, map = nil, screen = nil }
 
 local function wrap(angle)
     angle = (angle + 180) % 360
@@ -59,10 +58,12 @@ local function screen(pawn)
     local scale = valid(layout) and try(function() return layout:GetViewportScale(pawn) end)
     if not size or type(size.X) ~= "number" or size.X <= 0 or type(scale) ~= "number" or scale <= 0 then return state.screen end
     local width, height = size.X / scale, size.Y / scale
-    local changed = not state.screen or state.screen.width ~= width or state.screen.height ~= height
+    local changed = not state.screen or state.screen.width ~= width or state.screen.height ~= height or state.screen.changed
     state.screen = { width = width, height = height, at = now, changed = changed }
     return state.screen
 end
+View.screen = screen
+View.templates = templates
 
 local function place(slot, x, y, width, height)
     pcall(function()
@@ -90,6 +91,16 @@ local function fill(panel, widget)
         slot:SetOffsets({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
     end)
     return slot
+end
+
+local function panel(hud, clip)
+    local widget = UI.make(hud, "CanvasPanel")
+    if not valid(widget) then return nil end
+    pcall(function()
+        widget:SetVisibility(PASS_THROUGH)
+        if clip then widget:SetClipping(CLIP_TO_BOUNDS) end
+    end)
+    return widget
 end
 
 local function label(hud, template, text, color, sizeShare)
@@ -129,52 +140,48 @@ local function anchorTop(slot, alignX, ax)
     end)
 end
 
+local function plateOf(hud, t, root)
+    local plate = UI.make(hud, "Border")
+    if not valid(plate) then return end
+    if valid(t.plate) then UI.copyStyle(plate, t.plate) end
+    pcall(function() plate:SetVisibility(PASS_THROUGH) end)
+    fill(root, plate)
+end
+
 local function buildCompass(hud, t, T)
-    local root = UI.make(hud, "CanvasPanel")
-    if not valid(root) then return nil end
-    pcall(function() root:SetVisibility(PASS_THROUGH) end)
+    local root = panel(hud)
+    if not root then return nil end
     local slot = try(function() return t.canvas:AddChildToCanvas(root) end)
     if not valid(slot) then return nil end
     anchorTop(slot, 0.5, 0.5)
-    local plate = UI.make(hud, "Border")
-    if valid(plate) then
-        if valid(t.plate) then UI.copyStyle(plate, t.plate) end
-        pcall(function() plate:SetVisibility(PASS_THROUGH) end)
-        fill(root, plate)
+    plateOf(hud, t, root)
+    local window, strip = panel(hud, true), panel(hud)
+    if not (window and strip) then return nil end
+    fill(root, window)
+    local compass = { root = root, slot = slot, strip = strip, stripSlot = addTo(window, strip, 0, 0, false), marks = {}, markers = {}, hud = hud, t = t }
+    for angle = STRIP_FROM, STRIP_TO, TICK_STEP do
+        local heading = angle % 45 == 0 and HEADINGS[(angle % 360) // 45 + 1]
+        local block = heading and label(hud, t.text, T(heading)) or label(hud, t.text, "|", COLORS.tick, TICK_FONT_SHARE)
+        if block then compass.marks[#compass.marks + 1] = { block = block, slot = addTo(strip, block, 0.5, 0.5, true), angle = angle } end
     end
-    local compass = { root = root, slot = slot, headings = {}, ticks = {}, markers = {}, hud = hud, t = t }
-    for index, name in ipairs(HEADINGS) do
-        local block = label(hud, t.text, T(name))
-        if block then compass.headings[#compass.headings + 1] = { block = block, slot = addTo(root, block, 0.5, 0.5, true), angle = (index - 1) * 45 } end
-    end
-    for angle = 0, 359, TICK_STEP do
-        if angle % 45 ~= 0 then
-            local block = label(hud, t.text, "|", COLORS.tick, TICK_FONT_SHARE)
-            if block then compass.ticks[#compass.ticks + 1] = { block = block, slot = addTo(root, block, 0.5, 0.5, true), angle = angle } end
-        end
-    end
-    local size = try(function() return t.text.Font.Size end) or 16
-    compass.fontSize = size
+    compass.fontSize = try(function() return t.text.Font.Size end) or 16
     return compass
 end
 
 local function buildMap(hud, t)
-    local root = UI.make(hud, "CanvasPanel")
-    if not valid(root) then return nil end
-    pcall(function() root:SetVisibility(PASS_THROUGH) end)
+    local root = panel(hud)
+    if not root then return nil end
     local slot = try(function() return t.canvas:AddChildToCanvas(root) end)
     if not valid(slot) then return nil end
     anchorTop(slot, 1, 1)
-    local plate = UI.make(hud, "Border")
-    if valid(plate) then
-        if valid(t.plate) then UI.copyStyle(plate, t.plate) end
-        pcall(function() plate:SetVisibility(PASS_THROUGH) end)
-        fill(root, plate)
-    end
-    local image = UI.make(hud, "Image")
-    if not valid(image) then return nil end
-    pcall(function() image:SetVisibility(PASS_THROUGH) end)
-    local map = { root = root, slot = slot, image = image, imageSlot = addTo(root, image, 0, 0, false), dots = {}, hud = hud }
+    plateOf(hud, t, root)
+    local area, rotor, pan = panel(hud, true), panel(hud), panel(hud)
+    if not (area and rotor and pan) then return nil end
+    local map = { root = root, slot = slot, area = area, rotor = rotor, pan = pan, tiles = {}, dots = {}, hud = hud }
+    map.areaSlot = addTo(root, area, 0, 0, false)
+    map.rotorSlot = addTo(area, rotor, 0, 0, false)
+    addTo(rotor, pan, 0, 0, false)
+    pcall(function() rotor:SetRenderTransformPivot({ X = 0, Y = 0 }) end)
     map.heading = dot(hud, COLORS.player)
     if map.heading then
         map.headingSlot = addTo(root, map.heading, 0.5, 1, false)
@@ -192,8 +199,7 @@ end
 function View.destroy()
     if state.compass then remove(state.compass.root) end
     if state.map then remove(state.map.root) end
-    if valid(state.capture) then pcall(function() state.capture:K2_DestroyComponent(state.capture) end) end
-    state.compass, state.map, state.capture, state.pawn, state.hud, state.screen = nil, nil, nil, nil, nil, nil
+    state.compass, state.map, state.hud, state.screen = nil, nil, nil, nil
 end
 
 local function ensure(hud, wantCompass, wantMap, T)
@@ -220,18 +226,29 @@ local function show(widget, visible)
     pcall(function() widget:SetVisibility(visible and PASS_THROUGH or COLLAPSED) end)
 end
 
+local function moveTo(entry, x, y)
+    if entry.x and math.abs(entry.x - x) < PIXEL_SLACK and math.abs(entry.y - y) < PIXEL_SLACK then return end
+    entry.x, entry.y = x, y
+    pcall(function() entry.slot:SetPosition({ X = x, Y = y }) end)
+end
+
 local function layoutCompass(compass, view)
     local width = view.width * COMPASS_WIDTH_SHARE
     local height = compass.fontSize * COMPASS_HEIGHT_FONTS
     local margin = view.height * MARGIN_SHARE
     place(compass.slot, 0, margin, width, height)
     compass.width, compass.height = width, height
-    compass.yaw = nil
+    compass.perDegree = width * 0.92 / COMPASS_SPAN
+    for _, entry in ipairs(compass.marks) do
+        if entry.slot then place(entry.slot, (entry.angle - STRIP_FROM) * compass.perDegree, height / 2) end
+    end
+    compass.offset = nil
 end
 
 local function colorOf(marker)
     return marker.color or COLORS[marker.kind] or COLORS.mark
 end
+View.colorOf = colorOf
 
 local function markerLabel(compass, marker)
     local entry = compass.markers[marker.key]
@@ -247,29 +264,24 @@ function View.updateCompass(yaw, markers)
     local compass = state.compass
     if not compass or not compass.width then return end
     local half = compass.width / 2
+    local offset = half - ((yaw % 360) - STRIP_FROM) * compass.perDegree
+    if not compass.offset or math.abs(compass.offset - offset) >= PIXEL_SLACK then
+        compass.offset = offset
+        pcall(function() compass.strip:SetRenderTranslation({ X = offset, Y = 0 }) end)
+    end
     local reach = half * 0.92
-    local function position(entry, bearing, y, pinned)
-        local diff = wrap(bearing - yaw)
-        if pinned then diff = math.max(-COMPASS_SPAN / 2, math.min(COMPASS_SPAN / 2, diff)) end
-        local inside = math.abs(diff) <= COMPASS_SPAN / 2
-        show(entry.block, inside)
-        if inside then place(entry.slot, half + diff / (COMPASS_SPAN / 2) * reach, y) end
-    end
-    if compass.yaw == nil or math.abs(wrap(compass.yaw - yaw)) > 0.05 then
-        compass.yaw = yaw
-        for _, entry in ipairs(compass.headings) do position(entry, entry.angle, compass.height / 2) end
-        for _, entry in ipairs(compass.ticks) do position(entry, entry.angle, compass.height / 2) end
-    end
     local used = {}
     for _, marker in ipairs(markers) do
-        local entry = markerLabel(compass, marker)
-        if entry then
+        local entry = marker.pin and markerLabel(compass, marker)
+        if entry and entry.slot then
             used[marker.key] = true
             if entry.text ~= marker.text then
                 entry.text = marker.text
                 UI.setText(entry.block, marker.text)
             end
-            position(entry, marker.bearing, compass.height, true)
+            local diff = math.max(-COMPASS_SPAN / 2, math.min(COMPASS_SPAN / 2, wrap(marker.bearing - yaw)))
+            show(entry.block, true)
+            moveTo(entry, half + diff / (COMPASS_SPAN / 2) * reach, compass.height)
         end
     end
     for key, entry in pairs(compass.markers) do
@@ -281,14 +293,19 @@ local function layoutMap(map, view, sizeShare)
     local size = view.height * sizeShare
     local margin = view.height * MARGIN_SHARE
     local inset = size * INSET_SHARE
+    local area = size - inset * 2
     place(map.slot, -margin, margin, size, size)
-    place(map.imageSlot, inset, inset, size - inset * 2, size - inset * 2)
+    place(map.areaSlot, inset, inset, area, area)
+    place(map.rotorSlot, area / 2, area / 2, 0, 0)
     local dotSize = size * DOT_SHARE
     if map.playerSlot then place(map.playerSlot, size / 2, size / 2, dotSize, dotSize) end
     if map.headingSlot then place(map.headingSlot, size / 2, size / 2, dotSize * 0.3, size * HEADING_SHARE) end
-    map.size, map.inset, map.dotSize = size, inset, dotSize
+    map.size, map.inset, map.area, map.dotSize = size, inset, area, dotSize
+    map.layout = nil
     for _, entry in pairs(map.dots) do
-        if entry.slot then place(entry.slot, 0, 0, dotSize, dotSize) end
+        entry.x = nil
+        local share = entry.small and SMALL_SHARE or 1
+        if entry.slot then place(entry.slot, 0, 0, dotSize * share, dotSize * share) end
     end
 end
 
@@ -299,88 +316,90 @@ local function mapDot(map, marker)
     if not image then return nil end
     entry = { image = image, slot = addTo(map.root, image, 0.5, 0.5, false) }
     if entry.slot and map.dotSize then place(entry.slot, 0, 0, map.dotSize, map.dotSize) end
+    entry.small = marker.small
+    if entry.slot and map.dotSize and marker.small then place(entry.slot, 0, 0, map.dotSize * SMALL_SHARE, map.dotSize * SMALL_SHARE) end
     map.dots[marker.key] = entry
     return entry
 end
 
-local function ensureCapture(pawn)
-    local target = state.target
-    if not valid(target) then
-        local rendering = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
-        target = valid(rendering) and try(function() return rendering:CreateRenderTarget2D(pawn, TARGET_SIZE, TARGET_SIZE, TARGET_FORMAT, NO_COLOR, false, false) end)
-        if not valid(target) then return nil end
-        state.target = target
-        if state.map then pcall(function() state.map.image:SetBrushResourceObject(target) end) end
-    end
-    if valid(state.capture) and state.pawn == pawn:GetAddress() then return state.capture end
-    local class = StaticFindObject("/Script/Engine.SceneCaptureComponent2D")
-    local capture = valid(class) and try(function() return pawn:AddComponentByClass(class, false, IDENTITY, false) end)
-    if not valid(capture) then return nil end
-    local ok = pcall(function()
-        capture.ProjectionType = ORTHOGRAPHIC
-        capture.bCaptureEveryFrame = false
-        capture.bCaptureOnMovement = false
-        capture.CaptureSource = FINAL_COLOR_HDR
-        capture.LODDistanceFactor = LOD_FACTOR
-        capture.TextureTarget = target
-        local flags = capture.ShowFlagSettings
-        for index, name in ipairs(HIDDEN_FLAGS) do flags[index] = { ShowFlagName = name, Enabled = false } end
-    end)
-    if not ok then
-        pcall(function() capture:K2_DestroyComponent(capture) end)
-        return nil
-    end
-    pcall(function() capture:HideActorComponents(pawn, true) end)
-    state.capture, state.pawn = capture, pawn:GetAddress()
-    return capture
-end
-
-local function ceilingHeight(pawn, here)
-    local kismet = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
-    if not valid(kismet) then return SKY_HEIGHT end
-    local hit = {}
-    local ok = pcall(function()
-        kismet:LineTraceSingle(pawn, here, { X = here.X, Y = here.Y, Z = here.Z + CEILING_REACH }, TRACE_CHANNEL, false, {}, 0, hit, true, NO_COLOR, NO_COLOR, 0)
-    end)
-    if ok and hit.bBlockingHit and type(hit.Distance) == "number" and hit.Distance > CEILING_MIN then return hit.Distance - CEILING_GAP end
-    return SKY_HEIGHT
-end
-
-function View.captureMap(pawn, here, yaw, rangeMeters, markers, facing)
-    local map = state.map
-    if not map or not map.size then return end
-    local capture = ensureCapture(pawn)
-    if not capture then return end
-    if map.target ~= state.target then
-        map.target = state.target
-        pcall(function() map.image:SetBrushResourceObject(state.target) end)
-    end
-    local width = rangeMeters * 100
-    local height = ceilingHeight(pawn, here)
+local function tileImage(map, tile)
+    local entry = map.tiles[tile.key]
+    if entry and valid(entry.image) and entry.target == tile.display then return entry end
+    if entry then remove(entry.image) end
+    local image = UI.make(map.hud, "Image")
+    if not valid(image) then return nil end
     pcall(function()
-        capture.OrthoWidth = width
-        capture.MaxViewDistanceOverride = height + width
-        capture:K2_SetWorldLocationAndRotation({ X = here.X, Y = here.Y, Z = here.Z + height }, { Pitch = -90, Yaw = yaw, Roll = 0 }, false, {}, false)
-        capture:CaptureScene()
+        image:SetVisibility(PASS_THROUGH)
+        image:SetBrushResourceObject(tile.display)
     end)
-    if map.heading then pcall(function() map.heading:SetRenderTransformAngle(wrap(facing - yaw)) end) end
-    local area = map.size - map.inset * 2
-    local scale = area / width
+    entry = { image = image, slot = addTo(map.pan, image, 0, 0, false), target = tile.display }
+    map.tiles[tile.key] = entry
+    return entry
+end
+
+local function layoutTiles(map, tiles, anchorX, anchorY, scale, tileSize)
+    local wanted = {}
+    for _, tile in ipairs(tiles) do
+        wanted[tile.key] = true
+        local entry = tileImage(map, tile)
+        if entry and entry.slot then
+            local x = (tile.ty * tileSize - anchorY) * scale
+            local y = (anchorX - (tile.tx + 1) * tileSize) * scale
+            show(entry.image, true)
+            place(entry.slot, x, y, tileSize * scale, tileSize * scale)
+        end
+    end
+    for key, entry in pairs(map.tiles) do
+        if not wanted[key] then
+            remove(entry.image)
+            map.tiles[key] = nil
+        end
+    end
+end
+
+function View.updateMap(here, yaw, rangeMeters, tiles, tileSize, markers, facing)
+    local map = state.map
+    if not map or not map.area then return end
+    local width = rangeMeters * 100
+    local scale = map.area / width
+    local anchorX, anchorY = math.floor(here.X / tileSize) * tileSize, math.floor(here.Y / tileSize) * tileSize
+    local signature = {}
+    for _, tile in ipairs(tiles) do signature[#signature + 1] = tile.key end
+    local layout = table.concat(signature, ",") .. "|" .. anchorX .. "|" .. anchorY .. "|" .. scale
+    if map.layout ~= layout then
+        map.layout = layout
+        layoutTiles(map, tiles, anchorX, anchorY, scale, tileSize)
+        map.panX = nil
+    end
+    local panX, panY = (anchorY - here.Y) * scale, (here.X - anchorX) * scale
+    if not map.panX or math.abs(map.panX - panX) >= PIXEL_SLACK or math.abs(map.panY - panY) >= PIXEL_SLACK then
+        map.panX, map.panY = panX, panY
+        pcall(function() map.pan:SetRenderTranslation({ X = panX, Y = panY }) end)
+    end
+    if not map.angle or math.abs(wrap(map.angle + yaw)) >= ANGLE_SLACK then
+        map.angle = -yaw
+        pcall(function() map.rotor:SetRenderTransformAngle(-yaw) end)
+    end
+    local headingAngle = wrap(facing - yaw)
+    if map.heading and (not map.headingAngle or math.abs(wrap(map.headingAngle - headingAngle)) >= ANGLE_SLACK) then
+        map.headingAngle = headingAngle
+        pcall(function() map.heading:SetRenderTransformAngle(headingAngle) end)
+    end
     local radians = math.rad(yaw)
     local cosine, sine = math.cos(radians), math.sin(radians)
-    local limit = area / 2 - map.dotSize / 2
+    local limit = map.area / 2 - map.dotSize / 2
     local used = {}
     for _, marker in ipairs(markers) do
-        local entry = mapDot(map, marker)
+        local dx, dy = marker.X - here.X, marker.Y - here.Y
+        local forward, right = dx * cosine + dy * sine, -dx * sine + dy * cosine
+        local x, y = right * scale, -forward * scale
+        local edge = math.max(math.abs(x), math.abs(y))
+        local entry = (marker.pin or edge <= limit) and mapDot(map, marker)
         if entry and entry.slot then
             used[marker.key] = true
-            local dx, dy = marker.X - here.X, marker.Y - here.Y
-            local forward, right = dx * cosine + dy * sine, -dx * sine + dy * cosine
-            local x, y = right * scale, -forward * scale
-            local edge = math.max(math.abs(x), math.abs(y))
             if edge > limit then x, y = x * limit / edge, y * limit / edge end
             show(entry.image, true)
-            pcall(function() entry.slot:SetPosition({ X = map.size / 2 + x, Y = map.size / 2 + y }) end)
+            moveTo(entry, map.size / 2 + x, map.size / 2 + y)
         end
     end
     for key, entry in pairs(map.dots) do
@@ -396,8 +415,7 @@ function View.step(hud, pawn, options, T)
     local compass, map = state.compass, state.map
     if compass then show(compass.root, options.compass and not options.hidden) end
     if map then show(map.root, options.minimap and not options.hidden) end
-    local resized = view.changed or options.resized
-    if resized then
+    if view.changed or options.resized then
         if compass then layoutCompass(compass, view) end
         if map then layoutMap(map, view, options.mapSize) end
         view.changed = false

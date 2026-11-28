@@ -1,4 +1,7 @@
 local View = require("view")
+local Tiles = require("tiles")
+local BigMap = require("bigmap")
+local Scan = require("scan")
 
 local TAG = "[MiseryMap] "
 local function log(message) print(TAG .. message .. "\n") end
@@ -11,8 +14,41 @@ local T = Hub.translate({
         ["Mini-map size"] = "Размер мини-карты",
         ["Mini-map range (m)"] = "Охват мини-карты (м)",
         ["Rotate mini-map with view"] = "Поворачивать мини-карту за взглядом",
-        ["Mini-map updates per second"] = "Обновлений мини-карты в секунду",
+        ["Fog of war (experimental)"] = "Туман войны (экспериментально)",
         ["Compass"] = "Компас",
+        ["Open the map"] = "Открыть карту",
+        ["Show containers and bodies"] = "Показывать контейнеры и тела",
+        ["Show traders and wells"] = "Показывать торговцев и колодцы",
+        ["Show the nearest exit"] = "Показывать ближайший выход",
+        ["Show people and animals"] = "Показывать людей и животных",
+        ["Show anomalies"] = "Показывать аномалии",
+        ["Exit"] = "Выход",
+        ["Expeditions"] = "Экспедиции",
+        ["Tailor"] = "Портной",
+        ["Medic"] = "Медик",
+        ["Technician"] = "Техник",
+        ["Gun dealer"] = "Оружейник",
+        ["Barman"] = "Бармен",
+        ["Resource trader"] = "Торговец ресурсами",
+        ["Hunter"] = "Охотник",
+        ["Well"] = "Колодец",
+        ["Workbench"] = "Верстак",
+        ["Car"] = "Машина",
+        ["Anomaly"] = "Аномалия",
+        ["Radiation"] = "Радиация",
+        ["Waypoint"] = "Метка",
+        ["Trader or place"] = "Торговец или место",
+        ["Not opened yet"] = "Ещё не открыт",
+        ["Still has items"] = "Есть вещи",
+        ["Empty"] = "Пусто",
+        ["Body"] = "Тело",
+        ["Anomaly or radiation"] = "Аномалия или радиация",
+        ["Hostile"] = "Враг",
+        ["Person"] = "Человек",
+        ["Animal"] = "Животное",
+        ["From another mod"] = "Из другого мода",
+        ["Map"] = "Карта",
+        ["Click: set or remove a waypoint   Drag: move   Wheel: zoom   M or Esc: close"] = "Щелчок: поставить или убрать метку   Перетаскивание: сдвиг   Колесо: масштаб   M или Esc: закрыть",
         ["Mark where you last died"] = "Отмечать место последней смерти",
         ["Mark this spot"] = "Отметить это место",
         ["Mark this spot now"] = "Отметить это место сейчас",
@@ -33,18 +69,24 @@ local settings = Hub.settings({
     { key = "map_size", label = "Mini-map size", type = "number", min = 0.15, max = 0.45, step = 0.01, default = 0.25, display = "percent" },
     { key = "map_range", label = "Mini-map range (m)", type = "number", min = 20, max = 200, step = 10, default = 60 },
     { key = "map_rotate", label = "Rotate mini-map with view", type = "toggle", default = true },
-    { key = "map_rate", label = "Mini-map updates per second", type = "number", min = 2, max = 30, step = 1, default = 10 },
+    { key = "fog_of_war", label = "Fog of war (experimental)", type = "toggle", default = false },
+    { key = "mapKey", label = "Open the map", type = "keybind", default = "M" },
     { key = "compass", label = "Compass", type = "toggle", default = true },
     { key = "death_marker", label = "Mark where you last died", type = "toggle", default = true },
+    { key = "loot_markers", label = "Show containers and bodies", type = "toggle", default = true },
+    { key = "place_markers", label = "Show traders and wells", type = "toggle", default = true },
+    { key = "exit_markers", label = "Show the nearest exit", type = "toggle", default = true },
+    { key = "creature_markers", label = "Show people and animals", type = "toggle", default = false },
+    { key = "hazard_markers", label = "Show anomalies", type = "toggle", default = false },
     { key = "markKey", label = "Mark this spot", type = "keybind", default = "" },
     { key = "markNow", label = "Mark this spot now", type = "button", text = "Mark" },
     { key = "clearMarks", label = "Clear marks", type = "button", text = "Clear" },
 })
 
 local DEATH_HOOK = "/Game/SurvivalGameKitV2/Blueprints/Characters/BP_SGKMasterCharacter.BP_SGKMasterCharacter_C:OnDied"
-local MARK_LIMIT, BASE_SPREAD, PLACES_SECONDS, SLOT_SECONDS = 9, 4000, 5, 5
+local MARK_LIMIT, BASE_SPREAD, PLACES_SECONDS, SLOT_SECONDS, MARKER_SECONDS, REACH_SHARE = 9, 4000, 5, 5, 0.1, 0.75
 
-local state = { player = nil, marks = nil, slot = nil, slotAt = -100, places = {}, placesAt = -100, base = nil, captureAt = -100, hooked = false, resized = true }
+local state = { player = nil, marks = nil, slot = nil, slotAt = -100, places = {}, placesAt = -100, base = nil, markersAt = -100, list = {}, hooked = false, resized = true }
 
 local function playerInventory()
     if valid(state.player) then return state.player end
@@ -64,7 +106,8 @@ end
 
 local function saveSlot()
     local system = FindFirstOf("BP_SaveSystem_C")
-    local slot = valid(system) and try(function() return system.SlotName:ToString() end)
+    if not valid(system) or try(function() return system.FirstLoadDone end) ~= true then return nil end
+    local slot = try(function() return system.SlotName:ToString() end)
     return (slot and slot ~= "") and slot:gsub("[^%w_%-]", "_") or "default"
 end
 
@@ -74,6 +117,7 @@ local function loadMarks()
     if state.marks and os.clock() - state.slotAt < SLOT_SECONDS then return state.marks end
     state.slotAt = os.clock()
     local slot = saveSlot()
+    if not slot then return state.marks or { marks = {}, death = nil } end
     if state.marks and state.slot == slot then return state.marks end
     state.slot, state.marks = slot, { marks = {}, death = nil }
     local file = io.open(marksPath(), "r")
@@ -90,6 +134,7 @@ local function loadMarks()
 end
 
 local function saveMarks()
+    if not state.slot or not state.marks then return end
     local lines = {}
     local function add(kind, spot) lines[#lines + 1] = string.format("%s %.0f %.0f %.0f", kind, spot.X, spot.Y, spot.Z) end
     for _, spot in ipairs(state.marks.marks) do add("mark", spot) end
@@ -121,7 +166,15 @@ end
 settings.onPress("markKey", markHere)
 settings.onPress("markNow", markHere)
 settings.onPress("clearMarks", clearMarks)
-settings.onChange(function() state.resized = true end)
+settings.onPress("mapKey", function() state.toggleMap = true end)
+pcall(RegisterKeyBind, Key.ESCAPE, function()
+    if BigMap.isOpen() then state.closeMap = true end
+end)
+settings.onChange(function()
+    state.resized = true
+    Tiles.setWholeArea(settings.fog_of_war ~= true)
+end)
+Tiles.setWholeArea(settings.fog_of_war ~= true)
 
 local function hookDeath()
     if state.hooked then return end
@@ -187,17 +240,35 @@ local function removeMarker(key)
     end
 end
 
-Hub.share({ addMarker = addMarker, removeMarker = removeMarker })
+local function debugState()
+    local legends = {}
+    for _, marker in ipairs(state.list or {}) do
+        if marker.legend then legends[marker.legend] = (legends[marker.legend] or 0) + 1 end
+    end
+    return { slot = state.slot, bigMap = BigMap.isOpen(), markers = legends, tiles = Tiles.debug(), scan = Scan.debug() }
+end
+
+Hub.share({ addMarker = addMarker, removeMarker = removeMarker, debug = debugState })
+
+local LOOT_COLORS = {
+    unopened = { R = 0.85, G = 0.85, B = 0.8, A = 0.55 },
+    full = { R = 0.95, G = 0.8, B = 0.35, A = 0.95 },
+    empty = { R = 0.5, G = 0.5, B = 0.5, A = 0.6 },
+}
+local EXIT_REACH, OUTDOOR_HEIGHT, INDOOR_HEIGHT = 80000, 1000, 400
 
 local function markers(here)
     local list = {}
-    local function add(key, kind, spot, name, color)
+    local function add(key, kind, spot, name, color, minor)
         local dx, dy = spot.X - here.X, spot.Y - here.Y
-        local meters = math.floor(math.sqrt(dx * dx + dy * dy + (spot.Z - here.Z) ^ 2) / 100 + 0.5)
-        list[#list + 1] = {
-            key = key, kind = kind, X = spot.X, Y = spot.Y, Z = spot.Z, color = color,
-            bearing = math.deg(math.atan(dy, dx)), text = string.format(T("%s %dm"), name, meters),
-        }
+        local marker = { key = key, kind = kind, X = spot.X, Y = spot.Y, Z = spot.Z, color = color, name = name, pin = not minor, small = minor == "small", label = name ~= nil }
+        if marker.pin then
+            local meters = math.floor(math.sqrt(dx * dx + dy * dy + (spot.Z - here.Z) ^ 2) / 100 + 0.5)
+            marker.bearing, marker.text = math.deg(math.atan(dy, dx)), string.format(T("%s %dm"), name, meters)
+        end
+        marker.legend = kind
+        list[#list + 1] = marker
+        return marker
     end
     for key, marker in pairs(external) do add("ext:" .. key, "external", marker, marker.label, marker.color) end
     local base = findBase()
@@ -205,35 +276,154 @@ local function markers(here)
     local marks = loadMarks()
     for index, spot in ipairs(marks.marks) do add("mark" .. index, "mark", spot, tostring(index)) end
     if settings.death_marker and marks.death then add("death", "death", marks.death, T("Death")) end
+    local groups = {
+        loot = settings.loot_markers, places = settings.place_markers, exits = settings.exit_markers,
+        creatures = settings.creature_markers, hazards = settings.hazard_markers,
+    }
+    local exit, exitDistance
+    local height = Tiles.floor() == "out" and OUTDOOR_HEIGHT or INDOOR_HEIGHT
+    Scan.each(groups, function(found, opened)
+        if found.group ~= "exits" and math.abs(found.Z - here.Z) > height then return end
+        if found.group == "exits" then
+            local distance = (found.X - here.X) ^ 2 + (found.Y - here.Y) ^ 2
+            if distance <= EXIT_REACH * EXIT_REACH and (not exit or distance < exitDistance) then exit, exitDistance = found, distance end
+        elseif found.group == "creatures" then
+            if Tiles.revealedAt(found) then add(found.key, found.kind, found, nil, nil, "small") end
+        elseif Tiles.revealedAt(found) then
+            if found.group == "loot" then
+                local loot = opened == nil and (found.kind == "body" and "body" or "unopened") or (opened and "empty" or "full")
+                add("loot" .. found.key, found.kind, found, nil, LOOT_COLORS[loot], "small").legend = loot
+            elseif found.group == "hazards" then
+                add(found.group .. found.key, found.kind, found, nil, nil, "minor")
+            else
+                add(found.group .. found.key, found.kind, found, T(found.name), nil, "minor")
+            end
+        end
+    end)
+    if exit then add("exit", "exit", exit, T(exit.name)) end
     return list
+end
+
+local LEGEND = {
+    { "mark", "Waypoint" }, { "base", "Base" }, { "death", "Death" }, { "exit", "Exit" }, { "place", "Trader or place" },
+    { "unopened", "Not opened yet" }, { "full", "Still has items" }, { "empty", "Empty" }, { "body", "Body" },
+    { "hazard", "Anomaly or radiation" }, { "hostile", "Hostile" }, { "person", "Person" }, { "animal", "Animal" },
+    { "external", "From another mod" },
+}
+
+local legendCache = {}
+
+local function legendOf(list)
+    if legendCache.list == list then return legendCache.entries end
+    local sample = {}
+    for _, marker in ipairs(list) do
+        if marker.legend and not sample[marker.legend] then sample[marker.legend] = marker end
+    end
+    local entries = {}
+    for _, entry in ipairs(LEGEND) do
+        local marker = sample[entry[1]]
+        if marker then entries[#entries + 1] = { key = entry[1], label = T(entry[2]), color = View.colorOf(marker) } end
+    end
+    legendCache.list, legendCache.entries = list, entries
+    return entries
+end
+
+local function clickMap(worldX, worldY, hit)
+    local marks = loadMarks().marks
+    if hit then
+        table.remove(marks, tonumber(hit.key:match("%d+")))
+    else
+        local pawn = playerPawn()
+        local here = pawn and try(function() return pawn:K2_GetActorLocation() end)
+        if #marks >= MARK_LIMIT then table.remove(marks, 1) end
+        marks[#marks + 1] = { X = worldX, Y = worldY, Z = here and here.Z or 0 }
+    end
+    saveMarks()
+    state.markersAt = -100
+end
+
+local function toggleMap(hud, pawn, here, menuOpen)
+    local wanted = state.toggleMap
+    state.toggleMap = nil
+    if BigMap.isOpen() then
+        if wanted or state.closeMap or menuOpen then BigMap.close() end
+    elseif wanted and not menuOpen then
+        local view, templates = View.screen(pawn), View.templates(hud)
+        if view and templates then BigMap.open(hud, pawn, view, templates, here, T) end
+    end
+    state.closeMap = nil
+end
+
+local function forgetWorld()
+    BigMap.destroy()
+    Scan.reset()
+    Tiles.reset()
+    state.slot, state.marks, state.slotAt, state.player, state.list = nil, nil, -100, nil, {}
 end
 
 local function tick()
     local player = playerInventory()
     local hud = player and try(function() return player.PlayerHUD end)
     local pawn = playerPawn()
-    if not valid(hud) or not pawn then return end
+    if not valid(hud) or not pawn then
+        if state.world then
+            state.world = nil
+            forgetWorld()
+        end
+        return
+    end
+    local world = hud:GetAddress() .. ":" .. pawn:GetAddress()
+    if state.world ~= world then
+        if state.world then forgetWorld() end
+        state.world = world
+    end
     hookDeath()
     if not valid(state.gameplay) then state.gameplay = StaticFindObject("/Script/Engine.Default__GameplayStatics") end
     local gameplay = state.gameplay
     local paused = valid(gameplay) and try(function() return gameplay:IsGamePaused(pawn) end) == true
     local menuOpen = paused or try(function() return player.InventoryOpen end) == true
-    local options = {
-        compass = settings.compass, minimap = settings.minimap, mapSize = settings.map_size,
-        hidden = menuOpen, resized = state.resized,
-    }
-    state.resized = false
-    if not View.step(hud, pawn, options, T) then return end
     local here = try(function() return pawn:K2_GetActorLocation() end)
     local controller = try(function() return pawn:GetController() end)
     local rotation = valid(controller) and try(function() return controller:GetControlRotation() end)
-    if not here or not rotation then return end
+    if not here or not rotation then
+        BigMap.close()
+        return
+    end
+    toggleMap(hud, pawn, here, menuOpen)
+    local open = BigMap.isOpen()
+    local options = {
+        compass = settings.compass, minimap = settings.minimap, mapSize = settings.map_size,
+        hidden = menuOpen or open, resized = state.resized,
+    }
+    state.resized = false
+    local showing = View.step(hud, pawn, options, T)
+    if not showing and not open then
+        Tiles.save()
+        local inventoryOpen = try(function() return player.InventoryOpen end) == true
+        if state.slot and inventoryOpen then Scan.update(here, os.clock(), state.slot, true, false) end
+        return
+    end
     local facing = rotation.Yaw
-    local list = markers(here)
-    if settings.compass then View.updateCompass(facing, list) end
-    if settings.minimap and os.clock() - state.captureAt >= 1 / settings.map_rate then
-        state.captureAt = os.clock()
-        View.captureMap(pawn, here, settings.map_rotate and facing or 0, settings.map_range, list, facing)
+    local now = os.clock()
+    if now - state.markersAt >= MARKER_SECONDS then
+        state.markersAt = now
+        state.list = markers(here)
+    end
+    loadMarks()
+    if not state.slot then return end
+    local reach = settings.map_range * 100 * REACH_SHARE
+    Tiles.update(hud, pawn, here, reach, state.slot, now)
+    Scan.update(here, now, state.slot, try(function() return player.InventoryOpen end) == true, settings.creature_markers)
+    if Tiles.needsGeneration() and Scan.ready() then Tiles.checkGeneration(Scan.fingerprints(Tiles.REGION)) end
+    if open then
+        local center, wide = BigMap.center(), BigMap.reach()
+        Tiles.fill(pawn, here, center, wide, now)
+        BigMap.step(pawn, here, facing, Tiles.visible(center, wide), Tiles.SIZE, state.list, View.colorOf, clickMap, legendOf(state.list))
+        return
+    end
+    if settings.compass then View.updateCompass(facing, state.list) end
+    if settings.minimap then
+        View.updateMap(here, settings.map_rotate and facing or 0, settings.map_range, Tiles.visible(here, reach), Tiles.SIZE, state.list, facing)
     end
 end
 
@@ -246,5 +436,10 @@ LoopInGameThreadAfterFrames(1, function()
     end
 end)
 
-Hub.onUnload(View.destroy)
+Hub.onUnload(function()
+    BigMap.destroy()
+    Scan.reset()
+    View.destroy()
+    Tiles.reset()
+end)
 log("START")

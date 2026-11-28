@@ -1,27 +1,31 @@
 # Map and Compass
-A live mini-map and a compass bar, so you always know where home is.
+A map you fill in as you explore, a mini-map and a compass bar, so you always know where home, loot and the way out are.
 
 ## Features
-- **Mini-map**: a live top-down view of the area around you. Indoors it drops the ceiling and shows the room's floor plan; outdoors it shows terrain, roofs and trees from above. It rotates with your view, or stays north-up if you prefer.
-- **Compass**: a heading strip at the top of the screen in the game's own style, with markers and distances. Markers behind you stick to the nearest end, so you know which way to turn.
+- **Large map**: press M (or your own key). Zoom with the wheel, drag to move, click to set a waypoint and click it again to remove it. A legend explains the marker colours. M or Esc closes it; the game keeps running.
+- **Fog of war (experimental, off by default)**: switch it on and the map fills in along your line of sight, so walls and hills hide what lies behind them. Each save remembers what you have seen, even while it is off; areas the game rebuilds on load get their fog back when they change.
+- **Floor plans**: under a roof the map shows the floor you are on, so bunkers and houses read as rooms instead of roofs.
+- **Mini-map**: the same map in a corner, turning with your view or staying north-up.
+- **Compass**: a heading strip in the game's own style, with waypoints, your base, the nearest exit and your last death, with distances.
+- **Loot markers**: containers you opened show whether they still hold items or are empty; unopened containers and bodies show faintly once you have seen the spot.
+- **Places**: traders, wells, workbenches and cars, and the nearest exit of the area you are in.
+- **Optional**: people and animals nearby, and anomalies and radiation you have seen. Both are off by default.
 - **Base**: containers you named or gave a role in [Storage Overhaul: Sort, Deposit, Base Overview](https://steamcommunity.com/sharedfiles/filedetails/?id=3847015855) mark your base automatically.
-- **Your marks**: mark up to 9 spots with a key of your choice or a button on the Mods page, and clear them again.
-- **Last death**: where you last died, so you can get your gear back.
-- Size, range, refresh rate and every part can be changed or switched off.
+- Every part can be changed or switched off on the Mods page.
 
 ## Requirements
 - [MISERY Mod Hub](https://steamcommunity.com/sharedfiles/filedetails/?id=3847015797): subscribe and run its installer once. Settings are under Settings, then Mods.
 - [Storage Overhaul: Sort, Deposit, Base Overview](https://steamcommunity.com/sharedfiles/filedetails/?id=3847015855) is optional; without it there is no automatic base marker.
 
 ## Notes
-- The mini-map is drawn unlit so it stays readable at night. It never shows people or creatures.
-- Marks are saved per save slot in %LOCALAPPDATA%\MISERY\Saved\MiseryMods.MiseryMap.marks-<slot>.txt
-- The mini-map renders the scene a few times a second; lower the refresh rate on slower PCs.
-- For modders: other Hub mods can put their own markers on the compass and mini-map; see the [modding guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/modding.md).
+- The map is drawn unlit so it stays readable at night.
+- Each area is captured once and then reused, so the mini-map costs almost nothing per frame.
+- Waypoints, opened containers and explored areas are saved per save slot in %LOCALAPPDATA%\MISERY\Saved\MiseryMods.MiseryMap.*
+- For modders: other Hub mods can put their own markers on the map and compass; see the [modding guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/modding.md).
 - Tested in single-player. Co-op is untested.
 
 ## Source and issues
 [github.com/SkillerDankOP/misery-map-compass](https://github.com/SkillerDankOP/misery-map-compass)
 
 ## Steam Workshop
-[Map and Compass: Mini-map, Waypoints, Base](https://steamcommunity.com/sharedfiles/filedetails/?id=3847362725)
+[Map and Compass: Large Map, Mini-map, Markers](https://steamcommunity.com/sharedfiles/filedetails/?id=3847362725)

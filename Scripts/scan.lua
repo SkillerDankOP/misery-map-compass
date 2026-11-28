@@ -1,0 +1,318 @@
+local Scan = {}
+
+local UI = Hub.ui
+local valid, try = UI.valid, UI.try
+
+local SCAN_SECONDS, OPEN_SECONDS, RESOLVE_PER_FRAME, CREATURES_PER_FRAME = 5, 0.3, 12, 4
+local SCAN_PER_FRAME, BODIES_PER_FRAME = 40, 2
+local CREATURE_REACH = 8000
+local STORAGE_CLASS = "/Game/SurvivalGameKitV2/Blueprints/BuildParts/BP_MasterStorageBuildPart.BP_MasterStorageBuildPart_C"
+local OCCUPIED = "Occupied_7_0F396F8C4E8A3B8E24C3BF9D4E366AAC"
+local GENERATED = "/WorldGeneration/"
+local PLAYER_OWNERS = { BP_SGKController_C = true, BP_GlobalInventoryManager_C = true }
+local CONTAINER_NAME = "ContainerName_12_EE9C9F0B4A29370B9E8EF09A188E8C15"
+local ANIMALS = { "Deer", "Boar", "Bat", "Dwarf", "Dog", "Wolf", "Rat", "Swamper" }
+
+local STATICS = {
+    BP_DungeonDoor_C = { kind = "exit", name = "Exit", group = "exits" },
+    BP_ExpeditionDoor_C = { kind = "exit", name = "Expeditions", group = "exits" },
+    BP_Vasya_C = { kind = "place", name = "Tailor", group = "places" },
+    BP_Medic_C = { kind = "place", name = "Medic", group = "places" },
+    BP_Technician_C = { kind = "place", name = "Technician", group = "places" },
+    BP_GunDealerReal_C = { kind = "place", name = "Gun dealer", group = "places" },
+    BP_Barman_C = { kind = "place", name = "Barman", group = "places" },
+    BP_ResourseSaler_C = { kind = "place", name = "Resource trader", group = "places" },
+    BP_Hunter_C = { kind = "place", name = "Hunter", group = "places" },
+    BP_WellInteracion_C = { kind = "place", name = "Well", group = "places" },
+    BP_CraftingBenchWorld_C = { kind = "place", name = "Workbench", group = "places" },
+    BP_UAZCar_C = { kind = "place", name = "Car", group = "places" },
+    BP_AnomalyZone_C = { kind = "hazard", name = "Anomaly", group = "hazards" },
+    BP_Tramplin_Anomaly_C = { kind = "hazard", name = "Anomaly", group = "hazards" },
+    BP_TeleportAnomaly_C = { kind = "hazard", name = "Anomaly", group = "hazards" },
+    BP_RadioactiveWaste_C = { kind = "hazard", name = "Radiation", group = "hazards" },
+    BP_InsanityZone_C = { kind = "hazard", name = "Anomaly", group = "hazards" },
+    BP_DamageZone_C = { kind = "hazard", name = "Anomaly", group = "hazards" },
+}
+local SKIPPED_OWNERS = {
+    BP_GlobalInventoryManager_C = true, BP_SGKController_C = true, BP_SGKMasterCharacter_C = true, BP_DungeonDoor_C = true,
+    BP_Vasya_C = true, BP_Medic_C = true, BP_Technician_C = true, BP_GunDealerReal_C = true, BP_Barman_C = true,
+    BP_ResourseSaler_C = true, BP_Hunter_C = true, BP_ConstructionStation_C = true, BP_INCINERATOR_C = true,
+}
+
+local state = {
+    found = {}, queue = {}, queued = {}, scanAt = -100, openAt = -100, storageClass = nil,
+    creatures = {}, creatureList = {}, creatureIndex = 1, opened = {}, slot = nil,
+    job = nil, bodies = {}, bodyIndex = 0,
+}
+
+local function className(object)
+    return UI.className(object) or ""
+end
+
+local function keyOf(spot)
+    return string.format("%d,%d,%d", math.floor(spot.X / 10 + 0.5), math.floor(spot.Y / 10 + 0.5), math.floor(spot.Z / 10 + 0.5))
+end
+
+local function loadOpened(slot)
+    state.slot, state.opened = slot, {}
+end
+
+local function enqueue(object, kind)
+    local address = object:GetAddress()
+    if state.found[address] ~= nil or state.queued[address] then return address end
+    state.queued[address] = true
+    state.queue[#state.queue + 1] = { object = object, address = address, kind = kind }
+    return address
+end
+
+local function dead(character)
+    local component = try(function() return character.BP_AIComponent end)
+    if not valid(component) then return nil end
+    return try(function() return component.Dead end) == true
+end
+
+local function storageClass()
+    if not valid(state.storageClass) then state.storageClass = StaticFindObject(STORAGE_CLASS) end
+    return state.storageClass
+end
+
+local function usedCells(inventory)
+    local used = 0
+    pcall(function()
+        inventory.Inventory:ForEach(function(_, wrapped)
+            if wrapped:get()[OCCUPIED] then used = used + 1 end
+        end)
+    end)
+    return used
+end
+
+local function resolveContainer(inventory)
+    local owner = try(function() return inventory:GetOwner() end)
+    if not valid(owner) then return false end
+    local ownerClass = className(owner)
+    if SKIPPED_OWNERS[ownerClass] then return false end
+    local storage = storageClass()
+    local generated = (try(function() return owner:GetFullName() end) or ""):find(GENERATED, 1, true) ~= nil
+    if valid(storage) and try(function() return owner:IsA(storage) end) == true and not generated then return false end
+    local spot = try(function() return owner:K2_GetActorLocation() end)
+    if not spot then return nil end
+    local character = try(function() return owner.BP_AIComponent end)
+    local kind = (valid(character) or ownerClass:find("DeadBody", 1, true)) and "body" or "container"
+    local name = try(function() return inventory.InventoryDetails[CONTAINER_NAME] end)
+    return {
+        kind = kind, group = "loot", X = spot.X, Y = spot.Y, Z = spot.Z, key = keyOf(spot), owner = owner,
+        name = type(name) == "string" and name or "", ai = valid(character), generated = generated,
+    }
+end
+
+local function resolve(entry)
+    if not valid(entry.object) then return false end
+    if entry.kind == "inventory" then return resolveContainer(entry.object) end
+    local spot = try(function() return entry.object:K2_GetActorLocation() end)
+    if not spot then return nil end
+    local info = STATICS[entry.kind]
+    return { kind = info.kind, group = info.group, X = spot.X, Y = spot.Y, Z = spot.Z, key = keyOf(spot), name = info.name }
+end
+
+local SOURCES = { "BP_MasterInventory_C" }
+for class in pairs(STATICS) do SOURCES[#SOURCES + 1] = class end
+table.sort(SOURCES)
+
+local function startScan()
+    state.job = { source = 1, objects = nil, index = 1, seen = {} }
+end
+
+local function stepScan()
+    local job = state.job
+    local budget = SCAN_PER_FRAME
+    while budget > 0 do
+        if not job.objects then
+            local class = SOURCES[job.source]
+            if not class then
+                for address in pairs(state.found) do
+                    if not job.seen[address] then state.found[address] = nil end
+                end
+                state.job = nil
+                return
+            end
+            job.objects, job.index, job.kind = FindAllOf(class) or {}, 1, class == "BP_MasterInventory_C" and "inventory" or class
+            return
+        end
+        local object = job.objects[job.index]
+        if object == nil then
+            job.objects, job.source = nil, job.source + 1
+        else
+            job.index = job.index + 1
+            if valid(object) then job.seen[enqueue(object, job.kind)] = true end
+            budget = budget - 1
+        end
+    end
+end
+
+local function refreshCreatures()
+    local list, alive = {}, {}
+    for _, character in ipairs(FindAllOf("BP_MasterAICharacter_C") or {}) do
+        if valid(character) then
+            list[#list + 1] = character
+            alive[character:GetAddress()] = true
+        end
+    end
+    for address in pairs(state.creatures) do
+        if not alive[address] then state.creatures[address] = nil end
+    end
+    state.creatureList, state.creatureIndex = list, 1
+end
+
+local function checkBodies()
+    local bodies = state.bodies
+    if not bodies or #bodies == 0 then return end
+    for _ = 1, math.min(BODIES_PER_FRAME, #bodies) do
+        state.bodyIndex = state.bodyIndex % #bodies + 1
+        local found = bodies[state.bodyIndex]
+        found.dead = valid(found.owner) and dead(found.owner) == true
+    end
+end
+
+local function drainQueue()
+    local done = 0
+    while done < RESOLVE_PER_FRAME and #state.queue > 0 do
+        local entry = table.remove(state.queue)
+        state.queued[entry.address] = nil
+        local result = resolve(entry)
+        if result then
+            state.found[entry.address] = result
+            if result.ai then state.bodies[#state.bodies + 1] = result end
+        end
+        if result == false then state.found[entry.address] = false end
+        done = done + 1
+    end
+end
+
+local function trackCreatures(here)
+    local list = state.creatureList
+    for _ = 1, math.min(CREATURES_PER_FRAME, #list) do
+        local index = state.creatureIndex
+        state.creatureIndex = index % #list + 1
+        local character = list[index]
+        if valid(character) then
+            local address = character:GetAddress()
+            local spot = try(function() return character:K2_GetActorLocation() end)
+            local close = spot and (spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 <= CREATURE_REACH * CREATURE_REACH
+            if close and not dead(character) then
+                local name = className(character)
+                local animal = false
+                for _, word in ipairs(ANIMALS) do
+                    if name:find(word, 1, true) then animal = true end
+                end
+                local component = try(function() return character.BP_AIComponent end)
+                local fighting = valid(component) and try(function() return component.Combat end) == true
+                state.creatures[address] = { X = spot.X, Y = spot.Y, Z = spot.Z, kind = fighting and "hostile" or (animal and "animal" or "person") }
+            else
+                state.creatures[address] = nil
+            end
+        end
+    end
+end
+
+local function openInventories()
+    local list = {}
+    for _, class in ipairs({ "BP_ContainerWindow_C", "BP_InventoryPanel_C" }) do
+        for _, widget in ipairs(FindAllOf(class) or {}) do
+            if valid(widget) and try(function() return widget:IsVisible() end) == true then
+                local inventory = try(function() return widget.InventoryComponent end)
+                local owner = valid(inventory) and try(function() return inventory:GetOwner() end)
+                if valid(owner) and not PLAYER_OWNERS[className(owner)] then list[#list + 1] = inventory end
+            end
+        end
+    end
+    return list
+end
+
+local function trackOpened()
+    for _, inventory in ipairs(openInventories()) do
+        local address = inventory:GetAddress()
+        local found = state.found[address]
+        if found == nil then
+            found = resolveContainer(inventory)
+            state.found[address] = found or false
+        end
+        if found then state.opened[found.key] = usedCells(inventory) == 0 end
+    end
+end
+
+function Scan.update(here, now, slot, inventoryOpen, creatures)
+    if slot ~= state.slot then loadOpened(slot) end
+    if now - state.scanAt >= SCAN_SECONDS and not state.job then
+        state.scanAt = now
+        startScan()
+        refreshCreatures()
+        local bodies = {}
+        for _, found in pairs(state.found) do
+            if found and found.ai then bodies[#bodies + 1] = found end
+        end
+        state.bodies, state.bodyIndex = bodies, 0
+    end
+    if state.job then stepScan() end
+    drainQueue()
+    checkBodies()
+    if creatures then trackCreatures(here) end
+    if inventoryOpen and now - state.openAt >= OPEN_SECONDS then
+        state.openAt = now
+        trackOpened()
+    end
+end
+
+function Scan.each(groups, visit)
+    for _, found in pairs(state.found) do
+        if found and groups[found.group] then
+            if found.ai and not found.dead then found = nil end
+            if found then
+                local opened = state.opened[found.key]
+                visit(found, opened)
+            end
+        end
+    end
+    if groups.creatures then
+        for address, creature in pairs(state.creatures) do visit({ kind = creature.kind, group = "creatures", X = creature.X, Y = creature.Y, Z = creature.Z, key = "npc" .. address }, nil) end
+    end
+end
+
+function Scan.ready()
+    return state.scanAt > -100 and state.job == nil and #state.queue == 0
+end
+
+function Scan.fingerprints(regionSize)
+    local keys = {}
+    for _, found in pairs(state.found) do
+        if found and found.generated and not found.ai then
+            local tile = math.floor(found.X / regionSize) .. "_" .. math.floor(found.Y / regionSize)
+            keys[tile] = keys[tile] or {}
+            table.insert(keys[tile], found.key)
+        end
+    end
+    local result = {}
+    for tile, list in pairs(keys) do
+        table.sort(list)
+        local hash = 5381
+        for char in table.concat(list, ";"):gmatch(".") do hash = (hash * 33 + char:byte()) % 2147483647 end
+        result[tile] = tostring(hash)
+    end
+    return result
+end
+
+function Scan.debug()
+    local kinds, opened, creatures = {}, 0, 0
+    for _, found in pairs(state.found) do
+        if found then kinds[found.kind] = (kinds[found.kind] or 0) + 1 end
+    end
+    for _ in pairs(state.opened) do opened = opened + 1 end
+    for _ in pairs(state.creatures) do creatures = creatures + 1 end
+    return { found = kinds, opened = opened, creatures = creatures, queued = #state.queue, scanning = state.job ~= nil }
+end
+
+function Scan.reset()
+    state.found, state.queue, state.queued, state.creatures, state.creatureList, state.scanAt = {}, {}, {}, {}, {}, -100
+    state.job, state.bodies, state.bodyIndex, state.opened, state.slot = nil, {}, 0, {}, nil
+end
+
+return Scan
