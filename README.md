@@ -1,7 +1,9 @@
-# Map and Compass
+![](media/banner-7404153e29.png)
+![](media/badges-en-a8567fd438.png)
+
 A map you fill in as you explore, a mini-map and a compass bar, so you always know where home, loot and the way out are.
 
-*These mods are new and still in active development, so bugs can slip through. If something breaks, a comment saying what happened (with your UE4SS.log, see the [troubleshooting guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/troubleshooting.md)) helps most. Replies can take a little while, thanks for your patience.*
+> **Still in active development.** These mods are new, so bugs can slip through. If something breaks, a comment saying what happened (with your UE4SS.log, see the [troubleshooting guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/troubleshooting.md)) helps most. Replies can take a little while, thanks for your patience.
 
 ## Features
 - **Large map**: press M (or your own key). Zoom with the wheel, drag to move, click to set a waypoint and click it again to remove it. A legend explains the marker colours. M or Esc closes it; the game keeps running.
@@ -9,6 +11,7 @@ A map you fill in as you explore, a mini-map and a compass bar, so you always kn
 - **Floor plans**: under a roof the map shows the floor you are on, so bunkers and houses read as rooms instead of roofs.
 - **Mini-map**: the same map in a corner, turning with your view or staying north-up.
 - **Compass**: a heading strip in the game's own style, with waypoints, your base, the nearest exit and your last death, with distances. A tick on the strip shows each one's exact direction, and close labels stack instead of overlapping. Optionally it only shows while you hold up the game's compass.
+![](media/compass.gif)
 - **Loot markers**: containers you opened show whether they still hold items or are empty; unopened containers and bodies show faintly once you have seen the spot.
 - **Places**: traders, wells, workbenches and cars, and the nearest exit of the area you are in.
 - **Optional**: people and animals nearby, and anomalies and radiation you have seen. Both are off by default.
@@ -26,8 +29,18 @@ A map you fill in as you explore, a mini-map and a compass bar, so you always kn
 - For modders: other Hub mods can put their own markers on the map and compass; see the [modding guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/modding.md).
 - Tested in single-player. Co-op is untested.
 
+## More Hub mods
+- [Storage Overhaul: Sort, Deposit, Base Overview](https://steamcommunity.com/sharedfiles/filedetails/?id=3847015855)
+- [UI Scale and Fonts](https://steamcommunity.com/sharedfiles/filedetails/?id=3847015899)
+- [Placement Grid](https://steamcommunity.com/sharedfiles/filedetails/?id=3847015938)
+- [Survival Info: Base Board, Alerts, Crops, Fuel](https://steamcommunity.com/sharedfiles/filedetails/?id=3847287835)
+- [Chronicle: Run Journal and Survival Stats](https://steamcommunity.com/sharedfiles/filedetails/?id=3847981590)
+
 ## Source and issues
 [github.com/SkillerDankOP/misery-map-compass](https://github.com/SkillerDankOP/misery-map-compass)
 
 ## Steam Workshop
 [Map and Compass: Large Map, Mini-map, Markers](https://steamcommunity.com/sharedfiles/filedetails/?id=3847362725)
+
+## Nexus Mods
+[Map and Compass: Large Map, Mini-map, Markers](https://www.nexusmods.com/misery/mods/97)
