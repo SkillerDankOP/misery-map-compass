@@ -240,6 +240,14 @@ local function moveTo(entry, x, y)
     pcall(setPosition, entry.slot, entry.position)
 end
 
+local function sizeTick(compass, entry)
+    if entry.tickSlot and compass.height then
+        pcall(function()
+            entry.tickSlot:SetSize({ X = math.max(2, compass.fontSize * TICK_WIDTH_FONTS), Y = compass.height * TICK_HEIGHT_SHARE })
+        end)
+    end
+end
+
 local function layoutCompass(compass, view)
     local width = view.width * COMPASS_WIDTH_SHARE
     local height = compass.fontSize * COMPASS_HEIGHT_FONTS
@@ -261,14 +269,6 @@ local function colorOf(marker)
     return marker.color or COLORS[marker.kind] or COLORS.mark
 end
 View.colorOf = colorOf
-
-local function sizeTick(compass, entry)
-    if entry.tickSlot and compass.height then
-        pcall(function()
-            entry.tickSlot:SetSize({ X = math.max(2, compass.fontSize * TICK_WIDTH_FONTS), Y = compass.height * TICK_HEIGHT_SHARE })
-        end)
-    end
-end
 
 local function markerLabel(compass, marker)
     local entry = compass.markers[marker.key]

@@ -381,7 +381,7 @@ local function handleInput(built, pawn, onClick, markers)
             local x, y = built.lastX, built.lastY
             local hit
             for _, marker in ipairs(markers) do
-                if marker.kind == "mark" then
+                if marker.kind == "mark" or marker.kind == "death" then
                     local mx, my = toArea(built, marker.X, marker.Y)
                     if math.abs(mx - x) <= PICK_PIXELS and math.abs(my - y) <= PICK_PIXELS then hit = marker end
                 end

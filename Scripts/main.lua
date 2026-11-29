@@ -234,6 +234,20 @@ settings.onChange(function()
 end)
 Tiles.setWholeArea(settings.fog_of_war ~= true)
 
+local DEATH_CLEAR_METERS, DEATH_LEAVE_METERS = 6, 25
+
+local function checkDeath(here)
+    local death = state.marks and state.marks.death
+    if not death then return end
+    local meters = math.sqrt((death.X - here.X) ^ 2 + (death.Y - here.Y) ^ 2) / 100
+    if meters > DEATH_LEAVE_METERS then state.leftDeath = true end
+    if state.leftDeath and meters <= DEATH_CLEAR_METERS then
+        state.marks.death, state.leftDeath, state.markersAt = nil, false, -100
+        saveMarks()
+        log("death marker reached and cleared")
+    end
+end
+
 local function hookDeath()
     if state.hooked then return end
     state.hooked = true
@@ -244,6 +258,7 @@ local function hookDeath()
         local here = try(function() return character:K2_GetActorLocation() end)
         if not here then return end
         loadMarks().death = { X = here.X, Y = here.Y, Z = here.Z }
+        state.leftDeath = false
         saveMarks()
         log(string.format("death at %.0f %.0f %.0f", here.X, here.Y, here.Z))
     end)
@@ -392,7 +407,9 @@ end
 
 local function clickMap(worldX, worldY, hit)
     local marks = loadMarks().marks
-    if hit then
+    if hit and hit.kind == "death" then
+        state.marks.death = nil
+    elseif hit then
         table.remove(marks, tonumber(hit.key:match("%d+")))
     else
         local pawn = playerPawn()
@@ -499,6 +516,7 @@ local function tick()
         state.list = markers(here)
     end
     loadMarks()
+    checkDeath(here)
     if not state.slot then return end
     local reach = settings.map_range * 100 * REACH_SHARE
     Tiles.update(hud, pawn, here, reach, state.slot, now)
