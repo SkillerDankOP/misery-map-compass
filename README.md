@@ -8,7 +8,7 @@ A map you fill in as you explore, a mini-map and a compass bar, so you always kn
 - **Fog of war (experimental, off by default)**: switch it on and the map fills in along your line of sight, so walls and hills hide what lies behind them. Each save remembers what you have seen, even while it is off; areas the game rebuilds on load get their fog back when they change.
 - **Floor plans**: under a roof the map shows the floor you are on, so bunkers and houses read as rooms instead of roofs.
 - **Mini-map**: the same map in a corner, turning with your view or staying north-up.
-- **Compass**: a heading strip in the game's own style, with waypoints, your base, the nearest exit and your last death, with distances.
+- **Compass**: a heading strip in the game's own style, with waypoints, your base, the nearest exit and your last death, with distances. A tick on the strip shows each one's exact direction, and close labels stack instead of overlapping. Optionally it only shows while you hold up the game's compass.
 - **Loot markers**: containers you opened show whether they still hold items or are empty; unopened containers and bodies show faintly once you have seen the spot.
 - **Places**: traders, wells, workbenches and cars, and the nearest exit of the area you are in.
 - **Optional**: people and animals nearby, and anomalies and radiation you have seen. Both are off by default.

@@ -229,12 +229,12 @@ end
 
 local function toWorld(built, x, y)
     local scale = built.area_px / (built.meters * 100)
-    return built.centerX - (y - built.area_px / 2) / scale, built.centerY + (x - built.area_px / 2) / scale
+    return built.centerX - (x - built.area_px / 2) / scale, built.centerY - (y - built.area_px / 2) / scale
 end
 
 local function toArea(built, worldX, worldY)
     local scale = built.area_px / (built.meters * 100)
-    return built.area_px / 2 + (worldY - built.centerY) * scale, built.area_px / 2 - (worldX - built.centerX) * scale
+    return built.area_px / 2 - (worldX - built.centerX) * scale, built.area_px / 2 - (worldY - built.centerY) * scale
 end
 
 local function mouse(pawn)
@@ -252,6 +252,8 @@ local function tileImage(built, tile)
     pcall(function()
         widget:SetVisibility(PASS_THROUGH)
         widget:SetBrushResourceObject(tile.display)
+        widget:SetRenderTransformPivot({ X = 0.5, Y = 0.5 })
+        widget:SetRenderTransformAngle(-90)
     end)
     entry = { image = widget, slot = add(built.pan, widget), target = tile.display }
     built.tiles[tile.key] = entry
@@ -289,7 +291,7 @@ local function draw(built, tiles, tileSize, markers, colorOf, here, facing)
             local entry = tileImage(built, tile)
             if entry and entry.slot then
                 setShown(entry.image, true)
-                place(entry.slot, (tile.ty * tileSize - built.originY) * scale, (built.originX - (tile.tx + 1) * tileSize) * scale, tileSize * scale, tileSize * scale)
+                place(entry.slot, (built.originX - (tile.tx + 1) * tileSize) * scale, (built.originY - (tile.ty + 1) * tileSize) * scale, tileSize * scale, tileSize * scale)
             end
         end
         for key, entry in pairs(built.tiles) do
@@ -300,7 +302,7 @@ local function draw(built, tiles, tileSize, markers, colorOf, here, facing)
         end
         built.panX = nil
     end
-    local panX, panY = built.area_px / 2 + (built.originY - built.centerY) * scale, built.area_px / 2 + (built.centerX - built.originX) * scale
+    local panX, panY = built.area_px / 2 + (built.centerX - built.originX) * scale, built.area_px / 2 + (built.centerY - built.originY) * scale
     if not built.panX or math.abs(built.panX - panX) >= PIXEL_SLACK or math.abs(built.panY - panY) >= PIXEL_SLACK then
         built.panX, built.panY = panX, panY
         pcall(function() built.pan:SetRenderTranslation({ X = panX, Y = panY }) end)
@@ -343,7 +345,7 @@ local function draw(built, tiles, tileSize, markers, colorOf, here, facing)
             pcall(function()
                 built.arrowSlot:SetPosition({ X = x, Y = y })
                 built.headingSlot:SetPosition({ X = x, Y = y })
-                built.heading:SetRenderTransformAngle(facing)
+                built.heading:SetRenderTransformAngle(facing - 90)
             end)
         end
     end
@@ -369,8 +371,8 @@ local function handleInput(built, pawn, onClick, markers)
             if math.abs(x - built.startX) + math.abs(y - built.startY) > DRAG_PIXELS then built.dragging = true end
             if built.dragging then
                 local scale = built.area_px / (built.meters * 100)
-                built.centerX = built.startCenterX + (y - built.startY) / scale
-                built.centerY = built.startCenterY - (x - built.startX) / scale
+                built.centerX = built.startCenterX + (x - built.startX) / scale
+                built.centerY = built.startCenterY + (y - built.startY) / scale
             end
         end
     elseif built.pressed then

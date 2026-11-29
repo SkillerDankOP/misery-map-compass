@@ -16,6 +16,8 @@ local T = Hub.translate({
         ["Rotate mini-map with view"] = "Поворачивать мини-карту за взглядом",
         ["Fog of war (experimental)"] = "Туман войны (экспериментально)",
         ["Compass"] = "Компас",
+        ["Compass only while holding it"] = "Компас только в руке",
+        ["The compass bar shows while the game's own compass is in your hand"] = "Полоса компаса видна, пока компас игры у вас в руке",
         ["Open the map"] = "Открыть карту",
         ["Show containers and bodies"] = "Показывать контейнеры и тела",
         ["Show traders and wells"] = "Показывать торговцев и колодцы",
@@ -72,6 +74,10 @@ local settings = Hub.settings({
     { key = "fog_of_war", label = "Fog of war (experimental)", type = "toggle", default = false },
     { key = "mapKey", label = "Open the map", type = "keybind", default = "M" },
     { key = "compass", label = "Compass", type = "toggle", default = true },
+    {
+        key = "compass_held", label = "Compass only while holding it", type = "toggle", default = false,
+        description = "The compass bar shows while the game's own compass is in your hand",
+    },
     { key = "death_marker", label = "Mark where you last died", type = "toggle", default = true },
     { key = "loot_markers", label = "Show containers and bodies", type = "toggle", default = true },
     { key = "place_markers", label = "Show traders and wells", type = "toggle", default = true },
@@ -106,6 +112,47 @@ local function cached(name, read)
     value = read()
     state[name], state[name .. "At"] = valid(value) and value or nil, now
     return state[name]
+end
+
+local COMPASS_MONTAGE, HOLD_CHECK_SECONDS, NORTH_CHECK_SECONDS = "A_clocksFP_Montage", 0.1, 1
+
+local function northBearing(pawn, here)
+    local now = os.clock()
+    if state.northAt and now - state.northAt < NORTH_CHECK_SECONDS then return state.north end
+    state.northAt = now
+    local point = try(function()
+        local location = pawn.NorthLocation
+        return { X = location.X, Y = location.Y }
+    end)
+    local dx, dy = point and point.X - here.X, point and point.Y - here.Y
+    if not point or (point.X == 0 and point.Y == 0) or dx * dx + dy * dy < 1 then
+        state.north = View.NORTH_YAW
+    else
+        state.north = math.deg(math.atan(dy, dx))
+    end
+    return state.north
+end
+
+local function holdingCompass(pawn)
+    local now = os.clock()
+    if state.holdAt and now - state.holdAt < HOLD_CHECK_SECONDS then return state.holding end
+    state.holdAt = now
+    local anim = cached("armsAnim", function()
+        local arms = try(function() return pawn.FirstPersonArms end)
+        return valid(arms) and try(function() return arms:GetAnimInstance() end) or nil
+    end)
+    local montage = valid(anim) and try(function() return anim:GetCurrentActiveMontage() end)
+    if not valid(montage) then
+        state.holding = false
+        return false
+    end
+    local address = montage:GetAddress()
+    if state.montageAddress ~= address then
+        state.montageAddress = address
+        state.montageIsCompass = (try(function() return montage:GetFName():ToString() end) or "") == COMPASS_MONTAGE
+    end
+    state.holding = state.montageIsCompass
+    return state.holding
 end
 
 local function playerPawn()
@@ -256,7 +303,10 @@ local function debugState()
     for _, marker in ipairs(state.list or {}) do
         if marker.legend then legends[marker.legend] = (legends[marker.legend] or 0) + 1 end
     end
-    return { slot = state.slot, bigMap = BigMap.isOpen(), markers = legends, tiles = Tiles.debug(), scan = Scan.debug() }
+    return {
+        slot = state.slot, bigMap = BigMap.isOpen(), markers = legends, tiles = Tiles.debug(), scan = Scan.debug(),
+        compass = View.debugCompass(state.holding == true),
+    }
 end
 
 Hub.share({ addMarker = addMarker, removeMarker = removeMarker, debug = debugState })
@@ -430,8 +480,9 @@ local function tick()
     toggleMap(hud, pawn, here, menuOpen)
     local open = BigMap.isOpen()
     shareScreen(open, settings.minimap and not menuOpen and not open)
+    local compassShown = settings.compass and (not settings.compass_held or holdingCompass(pawn))
     local options = {
-        compass = settings.compass, minimap = settings.minimap, mapSize = settings.map_size,
+        compass = settings.compass, compassShown = compassShown, minimap = settings.minimap, mapSize = settings.map_size,
         hidden = menuOpen or open, resized = state.resized,
     }
     state.resized = false
@@ -459,9 +510,9 @@ local function tick()
         BigMap.step(pawn, here, facing, Tiles.visible(center, wide), Tiles.SIZE, state.list, View.colorOf, clickMap, legendOf(state.list))
         return
     end
-    if settings.compass then View.updateCompass(facing, state.list) end
+    if compassShown then View.updateCompass(facing, state.list, northBearing(pawn, here)) end
     if settings.minimap then
-        View.updateMap(here, settings.map_rotate and facing or 0, settings.map_range, Tiles.visible(here, reach), Tiles.SIZE, state.list, facing)
+        View.updateMap(here, settings.map_rotate and facing or View.NORTH_YAW, settings.map_range, Tiles.visible(here, reach), Tiles.SIZE, state.list, facing)
     end
 end
 

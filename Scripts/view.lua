@@ -23,7 +23,9 @@ local MARGIN_SHARE, INSET_SHARE, DOT_SHARE, HEADING_SHARE = 0.025, 0.035, 0.05, 
 local COMPASS_WIDTH_SHARE, COMPASS_HEIGHT_FONTS, COMPASS_SPAN, TICK_STEP, TICK_FONT_SHARE = 0.34, 2.4, 180, 15, 0.7
 local STRIP_FROM, STRIP_TO = -90, 450
 local PIXEL_SLACK, ANGLE_SLACK = 0.25, 0.1
+local TICK_WIDTH_FONTS, TICK_HEIGHT_SHARE, GLYPH_SHARE, LABEL_GAP_FONTS, LINE_FONTS, LABEL_ROWS, MEASURE_TICKS = 0.12, 0.3, 0.55, 0.6, 1.2, 3, 2
 local SCREEN_CHECK_SECONDS = 1
+View.NORTH_YAW = 90
 local HEADINGS = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }
 
 local state = { hud = nil, compass = nil, map = nil, screen = nil }
@@ -248,6 +250,10 @@ local function layoutCompass(compass, view)
     for _, entry in ipairs(compass.marks) do
         if entry.slot then place(entry.slot, (entry.angle - STRIP_FROM) * compass.perDegree, height / 2) end
     end
+    for _, entry in pairs(compass.markers) do
+        sizeTick(compass, entry)
+        entry.tickX, entry.x = nil, nil
+    end
     compass.offset = nil
 end
 
@@ -256,27 +262,65 @@ local function colorOf(marker)
 end
 View.colorOf = colorOf
 
+local function sizeTick(compass, entry)
+    if entry.tickSlot and compass.height then
+        pcall(function()
+            entry.tickSlot:SetSize({ X = math.max(2, compass.fontSize * TICK_WIDTH_FONTS), Y = compass.height * TICK_HEIGHT_SHARE })
+        end)
+    end
+end
+
 local function markerLabel(compass, marker)
     local entry = compass.markers[marker.key]
     if entry and valid(entry.block) then return entry end
     local block = label(compass.hud, compass.t.text, "", colorOf(marker), TICK_FONT_SHARE)
     if not block then return nil end
     entry = { block = block, slot = addTo(compass.root, block, 0.5, 0, true), text = "" }
+    entry.tick = dot(compass.hud, colorOf(marker))
+    entry.tickSlot = entry.tick and addTo(compass.root, entry.tick, 0.5, 1, false)
+    sizeTick(compass, entry)
     compass.markers[marker.key] = entry
     return entry
 end
 
-function View.updateCompass(yaw, markers)
+local function labelWidth(compass, entry)
+    if entry.measure then
+        entry.measure = entry.measure - 1
+        if entry.measure <= 0 then
+            local size = try(function() return entry.block:GetDesiredSize() end)
+            if size and type(size.X) == "number" and size.X > 0 then entry.width, entry.measure = size.X, nil end
+        end
+    end
+    return entry.width or #entry.text * compass.fontSize * TICK_FONT_SHARE * GLYPH_SHARE
+end
+
+local function stack(compass, placed)
+    table.sort(placed, function(a, b) return a.x < b.x end)
+    local rows, gap = {}, compass.fontSize * TICK_FONT_SHARE * LABEL_GAP_FONTS
+    local lineHeight = compass.fontSize * TICK_FONT_SHARE * LINE_FONTS
+    for _, item in ipairs(placed) do
+        local width = labelWidth(compass, item.entry)
+        local left, row = item.x - width / 2, nil
+        for index = 1, #rows do
+            if left >= rows[index] + gap then row = index break end
+        end
+        if not row then row = math.min(#rows + 1, LABEL_ROWS) end
+        rows[row] = math.max(rows[row] or -math.huge, item.x + width / 2)
+        moveTo(item.entry, item.x, compass.height + (row - 1) * lineHeight)
+    end
+end
+
+function View.updateCompass(yaw, markers, north)
     local compass = state.compass
     if not compass or not compass.width then return end
     local half = compass.width / 2
-    local offset = half - ((yaw % 360) - STRIP_FROM) * compass.perDegree
+    local offset = half - (((yaw - north) % 360) - STRIP_FROM) * compass.perDegree
     if not compass.offset or math.abs(compass.offset - offset) >= PIXEL_SLACK then
         compass.offset = offset
         pcall(function() compass.strip:SetRenderTranslation({ X = offset, Y = 0 }) end)
     end
     local reach = half * 0.92
-    local used = {}
+    local used, placed = {}, {}
     for _, marker in ipairs(markers) do
         local entry = marker.pin and markerLabel(compass, marker)
         if entry and entry.slot then
@@ -284,14 +328,28 @@ function View.updateCompass(yaw, markers)
             if entry.text ~= marker.text then
                 entry.text = marker.text
                 UI.setText(entry.block, marker.text)
+                entry.measure = MEASURE_TICKS
             end
             local diff = math.max(-COMPASS_SPAN / 2, math.min(COMPASS_SPAN / 2, wrap(marker.bearing - yaw)))
+            local x = half + diff / (COMPASS_SPAN / 2) * reach
             show(entry.block, true)
-            moveTo(entry, half + diff / (COMPASS_SPAN / 2) * reach, compass.height)
+            if entry.tickSlot then
+                show(entry.tick, true)
+                entry.tickPosition = entry.tickPosition or {}
+                if entry.tickX == nil or math.abs(entry.tickX - x) >= PIXEL_SLACK then
+                    entry.tickX, entry.tickPosition.X, entry.tickPosition.Y = x, x, compass.height
+                    pcall(setPosition, entry.tickSlot, entry.tickPosition)
+                end
+            end
+            placed[#placed + 1] = { entry = entry, x = x }
         end
     end
+    stack(compass, placed)
     for key, entry in pairs(compass.markers) do
-        if not used[key] then show(entry.block, false) end
+        if not used[key] then
+            show(entry.block, false)
+            show(entry.tick, false)
+        end
     end
 end
 
@@ -421,13 +479,27 @@ function View.updateMap(here, yaw, rangeMeters, tiles, tileSize, markers, facing
     end
 end
 
+function View.debugCompass(holding)
+    local compass = state.compass
+    if not compass then return { built = false, holding = holding } end
+    local labels, rows = 0, 0
+    for _, entry in pairs(compass.markers) do
+        if shown[entry.block] then
+            labels = labels + 1
+            local row = entry.y and compass.height and math.floor((entry.y - compass.height) / (compass.fontSize * TICK_FONT_SHARE * LINE_FONTS) + 1.5) or 0
+            rows = math.max(rows, row)
+        end
+    end
+    return { built = true, holding = holding, visible = shown[compass.root] == true, labels = labels, rows = rows }
+end
+
 function View.step(hud, pawn, options, T)
     if not valid(hud) then return false end
     ensure(hud, options.compass, options.minimap, T)
     local view = screen(pawn)
     if not view then return false end
     local compass, map = state.compass, state.map
-    if compass then show(compass.root, options.compass and not options.hidden) end
+    if compass then show(compass.root, options.compassShown and not options.hidden) end
     if map then show(map.root, options.minimap and not options.hidden) end
     if view.changed or options.resized then
         if compass then layoutCompass(compass, view) end
