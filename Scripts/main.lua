@@ -89,11 +89,10 @@ local settings = Hub.settings({
     { key = "clearMarks", label = "Clear marks", type = "button", text = "Clear" },
 })
 
-local DEATH_HOOK = "/Game/SurvivalGameKitV2/Blueprints/Characters/BP_SGKMasterCharacter.BP_SGKMasterCharacter_C:OnDied"
 local MARK_LIMIT, BASE_SPREAD, PLACES_SECONDS, SLOT_SECONDS, MARKER_SECONDS, REACH_SHARE = 9, 4000, 5, 5, 0.25, 0.75
 local MENU_TICKS, OBJECT_SECONDS = 5, 0.5
 
-local state = { player = nil, marks = nil, slot = nil, slotAt = -100, places = {}, placesAt = -100, base = nil, markersAt = -100, list = {}, hooked = false, resized = true }
+local state = { player = nil, marks = nil, slot = nil, slotAt = -100, places = {}, placesAt = -100, base = nil, markersAt = -100, list = {}, resized = true }
 
 local function playerInventory()
     if valid(state.player) then return state.player end
@@ -248,22 +247,14 @@ local function checkDeath(here)
     end
 end
 
-local function hookDeath()
-    if state.hooked then return end
-    state.hooked = true
-    local ok, problem = pcall(RegisterHook, DEATH_HOOK, function(context)
-        local character = try(function() return context:get() end)
-        local pawn = playerPawn()
-        if not valid(character) or not pawn or character:GetAddress() ~= pawn:GetAddress() then return end
-        local here = try(function() return character:K2_GetActorLocation() end)
-        if not here then return end
-        loadMarks().death = { X = here.X, Y = here.Y, Z = here.Z }
-        state.leftDeath = false
-        saveMarks()
-        log(string.format("death at %.0f %.0f %.0f", here.X, here.Y, here.Z))
-    end)
-    if not ok then log("death hook unavailable: " .. tostring(problem)) end
-end
+Hub.events.on("death", function(event)
+    local here = event.location
+    if not here then return end
+    loadMarks().death = { X = here.X, Y = here.Y, Z = here.Z }
+    state.leftDeath = false
+    saveMarks()
+    log(string.format("death at %.0f %.0f %.0f", here.X, here.Y, here.Z))
+end)
 
 local function findBase()
     if os.clock() - state.placesAt < PLACES_SECONDS then return state.base end
@@ -476,7 +467,6 @@ local function tick()
         if state.world then forgetWorld() end
         state.world = world
     end
-    hookDeath()
     if not valid(state.gameplay) then state.gameplay = StaticFindObject("/Script/Engine.Default__GameplayStatics") end
     local gameplay = state.gameplay
     state.ticks = (state.ticks or 0) + 1
