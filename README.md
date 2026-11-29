@@ -1,6 +1,8 @@
 # Map and Compass
 A map you fill in as you explore, a mini-map and a compass bar, so you always know where home, loot and the way out are.
 
+*These mods are new and still in active development, so bugs can slip through. If something breaks, a comment saying what happened (with your UE4SS.log, see the [troubleshooting guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/troubleshooting.md)) helps most. Replies can take a little while, thanks for your patience.*
+
 ## Features
 - **Large map**: press M (or your own key). Zoom with the wheel, drag to move, click to set a waypoint and click it again to remove it. A legend explains the marker colours. M or Esc closes it; the game keeps running.
 - **Fog of war (experimental, off by default)**: switch it on and the map fills in along your line of sight, so walls and hills hide what lies behind them. Each save remembers what you have seen, even while it is off; areas the game rebuilds on load get their fog back when they change.
