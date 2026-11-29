@@ -267,6 +267,7 @@ local LOOT_COLORS = {
     empty = { R = 0.5, G = 0.5, B = 0.5, A = 0.6 },
 }
 local EXIT_REACH, OUTDOOR_HEIGHT, INDOOR_HEIGHT, TICK_SECONDS = 80000, 1000, 400, 1 / 120
+local MINIMAP_MARGIN = 0.025
 
 local function markers(here)
     local list = {}
@@ -357,16 +358,36 @@ local function toggleMap(hud, pawn, here, menuOpen)
     local wanted = state.toggleMap
     state.toggleMap = nil
     if BigMap.isOpen() then
-        if wanted or state.closeMap or menuOpen then BigMap.close() end
+        if wanted or state.closeMap or menuOpen then
+            BigMap.close()
+            log(string.format("large map closed: key=%s esc=%s inventory=%s paused=%s", tostring(wanted == true), tostring(state.closeMap == true),
+                tostring(state.inventoryOpen == true), tostring(menuOpen and not state.inventoryOpen)))
+        end
     elseif wanted and not menuOpen then
         local view, templates = View.screen(pawn), View.templates(hud)
-        if view and templates then BigMap.open(hud, pawn, view, templates, here, T) end
+        if view and templates then BigMap.open(hud, pawn, view, templates, here, T) else log("large map: no screen size or templates") end
+    elseif wanted then
+        log("large map: not opened while a menu is open")
     end
     state.closeMap = nil
 end
 
+local function shareScreen(bigMap, minimap)
+    if not Hub.layout then return end
+    if state.claimed ~= bigMap then
+        state.claimed = bigMap
+        if bigMap then Hub.layout.claim("bigmap") else Hub.layout.release("bigmap") end
+    end
+    local share = minimap and (MINIMAP_MARGIN + settings.map_size) or nil
+    if state.reserved ~= share then
+        state.reserved = share
+        if share then Hub.layout.reserve("minimap", "right", share) else Hub.layout.unreserve("minimap") end
+    end
+end
+
 local function forgetWorld()
     BigMap.destroy()
+    shareScreen(false, false)
     Scan.reset()
     Tiles.reset()
     state.slot, state.marks, state.slotAt, state.player, state.list = nil, nil, -100, nil, {}
@@ -402,11 +423,13 @@ local function tick()
     local controller = cached("controllerObject", function() return try(function() return pawn:GetController() end) end)
     local rotation = valid(controller) and try(function() return controller:GetControlRotation() end)
     if not here or not rotation then
+        if BigMap.isOpen() then log("large map closed: no player position or view") end
         BigMap.close()
         return
     end
     toggleMap(hud, pawn, here, menuOpen)
     local open = BigMap.isOpen()
+    shareScreen(open, settings.minimap and not menuOpen and not open)
     local options = {
         compass = settings.compass, minimap = settings.minimap, mapSize = settings.map_size,
         hidden = menuOpen or open, resized = state.resized,

@@ -432,6 +432,7 @@ function BigMap.step(pawn, here, facing, tiles, tileSize, markers, colorOf, onCl
     local built = state.built
     if not state.open or not built then return end
     if not valid(built.root) or not valid(built.button) or not valid(built.scroll) then
+        print("[MiseryMap] large map closed: its widgets were removed\n")
         BigMap.destroy()
         return
     end
