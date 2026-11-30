@@ -94,12 +94,8 @@ local function build(hud, templates, T)
     if backdrop then stretch(root, backdrop) end
     local frame = panel(hud, SELF_ONLY)
     built.frame, built.frameSlot = frame, add(root, frame)
-    local plate = UI.make(hud, "Border")
-    if valid(plate) then
-        if valid(templates.plate) then UI.copyStyle(plate, templates.plate) end
-        pcall(function() plate:SetVisibility(PASS_THROUGH) end)
-        stretch(frame, plate)
-    end
+    local surface = UI.surface(hud)
+    if valid(surface) then stretch(frame, surface) end
     built.area = panel(hud, SELF_ONLY, true)
     built.areaSlot = add(frame, built.area)
     local ground = image(hud, GROUND)

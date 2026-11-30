@@ -56,7 +56,7 @@ local function templates(hud)
     if not valid(itemName) then itemName = hudRoot and UI.find(hudRoot, "BP_ItemName") end
     local root = valid(itemName) and UI.treeRoot(itemName)
     if not root then return nil end
-    found = { canvas = hudRoot, plate = UI.find(root, "Backround"), text = firstText(root) }
+    found = { canvas = hudRoot, text = firstText(root) }
     templateCache = { [key] = found }
     return found
 end
@@ -151,12 +151,9 @@ local function anchorTop(slot, alignX, ax)
     end)
 end
 
-local function plateOf(hud, t, root)
-    local plate = UI.make(hud, "Border")
-    if not valid(plate) then return end
-    if valid(t.plate) then UI.copyStyle(plate, t.plate) end
-    pcall(function() plate:SetVisibility(PASS_THROUGH) end)
-    fill(root, plate)
+local function plateOf(hud, root)
+    local surface = UI.surface(hud)
+    if valid(surface) then fill(root, surface) end
 end
 
 local function buildCompass(hud, t, T)
@@ -165,7 +162,7 @@ local function buildCompass(hud, t, T)
     local slot = try(function() return t.canvas:AddChildToCanvas(root) end)
     if not valid(slot) then return nil end
     anchorTop(slot, 0.5, 0.5)
-    plateOf(hud, t, root)
+    plateOf(hud, root)
     local window, strip = panel(hud, true), panel(hud)
     if not (window and strip) then return nil end
     fill(root, window)
@@ -185,7 +182,7 @@ local function buildMap(hud, t)
     local slot = try(function() return t.canvas:AddChildToCanvas(root) end)
     if not valid(slot) then return nil end
     anchorTop(slot, 1, 1)
-    plateOf(hud, t, root)
+    plateOf(hud, root)
     local area, rotor, pan = panel(hud, true), panel(hud), panel(hud)
     if not (area and rotor and pan) then return nil end
     local map = { root = root, slot = slot, area = area, rotor = rotor, pan = pan, tiles = {}, dots = {}, hud = hud }
