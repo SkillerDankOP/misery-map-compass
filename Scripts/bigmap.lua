@@ -169,7 +169,10 @@ end
 
 local function inputMode(controller, focus)
     local library = StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary")
-    if not valid(controller) then controller = FindFirstOf("BP_SGKController_C") end
+    if not valid(controller) then
+        local player = Hub.player()
+        controller = player and try(function() return player:GetOwner() end)
+    end
     if not valid(library) or not valid(controller) then return end
     pcall(function()
         if focus then

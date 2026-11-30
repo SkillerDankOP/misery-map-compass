@@ -94,15 +94,7 @@ local MENU_TICKS, OBJECT_SECONDS = 5, 0.5
 
 local state = { player = nil, marks = nil, slot = nil, slotAt = -100, places = {}, placesAt = -100, base = nil, markersAt = -100, list = {}, resized = true }
 
-local function playerInventory()
-    if valid(state.player) then return state.player end
-    for _, inventory in ipairs(FindAllOf("BP_PlayerInventory_C") or {}) do
-        if valid(inventory) and not (try(function() return inventory:GetFullName() end) or "Default__"):find("Default__", 1, true) then
-            state.player = inventory
-            return inventory
-        end
-    end
-end
+local playerInventory = Hub.player
 
 local function cached(name, read)
     local now = os.clock()
@@ -162,10 +154,8 @@ local function playerPawn()
 end
 
 local function saveSlot()
-    local system = FindFirstOf("BP_SaveSystem_C")
-    if not valid(system) or try(function() return system.FirstLoadDone end) ~= true then return nil end
-    local slot = try(function() return system.SlotName:ToString() end)
-    return (slot and slot ~= "") and slot:gsub("[^%w_%-]", "_") or "default"
+    local slot = Hub.slot()
+    return slot and (slot:gsub("[^%w_%-]", "_")) or nil
 end
 
 local function marksPath() return Hub.dataPath("marks-" .. state.slot .. ".txt") end

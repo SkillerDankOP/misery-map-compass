@@ -1,5 +1,5 @@
 ![](media/banner-7404153e29.png)
-![](media/badges-en-a8567fd438.png)
+![](media/badges-en-7a1889f8cd.png)
 
 A map you fill in as you explore, a mini-map and a compass bar, so you always know where home, loot and the way out are.
 
