@@ -24,6 +24,15 @@ local T = Hub.translate({
         ["Show the nearest exit"] = "Показывать ближайший выход",
         ["Show people and animals"] = "Показывать людей и животных",
         ["Show anomalies"] = "Показывать аномалии",
+        ["Searched containers"] = "Обысканные контейнеры",
+        ["Show"] = "Показывать",
+        ["Hide when empty"] = "Скрывать пустые",
+        ["Hide"] = "Скрывать",
+        ["Show artifacts"] = "Показывать артефакты",
+        ["Off"] = "Выкл.",
+        ["Once detected"] = "После обнаружения",
+        ["All"] = "Все",
+        ["Artifact"] = "Артефакт",
         ["Exit"] = "Выход",
         ["Expeditions"] = "Экспедиции",
         ["Tailor"] = "Портной",
@@ -80,10 +89,18 @@ local settings = Hub.settings({
     },
     { key = "death_marker", label = "Mark where you last died", type = "toggle", default = true },
     { key = "loot_markers", label = "Show containers and bodies", type = "toggle", default = true },
+    {
+        key = "searched_containers", label = "Searched containers", type = "choice", default = "show",
+        choices = { { value = "show", label = "Show" }, { value = "empty", label = "Hide when empty" }, { value = "hide", label = "Hide" } },
+    },
     { key = "place_markers", label = "Show traders and wells", type = "toggle", default = true },
     { key = "exit_markers", label = "Show the nearest exit", type = "toggle", default = true },
     { key = "creature_markers", label = "Show people and animals", type = "toggle", default = false },
     { key = "hazard_markers", label = "Show anomalies", type = "toggle", default = false },
+    {
+        key = "artifact_markers", label = "Show artifacts", type = "choice", default = "off",
+        choices = { { value = "off", label = "Off" }, { value = "detected", label = "Once detected" }, { value = "all", label = "All" } },
+    },
     { key = "markKey", label = "Mark this spot", type = "keybind", default = "" },
     { key = "markNow", label = "Mark this spot now", type = "button", text = "Mark" },
     { key = "clearMarks", label = "Clear marks", type = "button", text = "Clear" },
@@ -336,8 +353,9 @@ local function markers(here)
     if settings.death_marker and marks.death then add("death", "death", marks.death, T("Death")) end
     local groups = {
         loot = settings.loot_markers, places = settings.place_markers, exits = settings.exit_markers,
-        creatures = settings.creature_markers, hazards = settings.hazard_markers,
+        creatures = settings.creature_markers, hazards = settings.hazard_markers, artifacts = settings.artifact_markers ~= "off",
     }
+    local searched = settings.searched_containers
     local exit, exitDistance
     local height = Tiles.floor() == "out" and OUTDOOR_HEIGHT or INDOOR_HEIGHT
     Scan.each(groups, function(found, opened)
@@ -350,7 +368,12 @@ local function markers(here)
         elseif Tiles.revealedAt(found) then
             if found.group == "loot" then
                 local loot = opened == nil and (found.kind == "body" and "body" or "unopened") or (opened and "empty" or "full")
-                add("loot" .. found.key, found.kind, found, nil, LOOT_COLORS[loot], "small").legend = loot
+                local hidden = opened ~= nil and (searched == "hide" or (searched == "empty" and opened))
+                if not hidden then add("loot" .. found.key, found.kind, found, nil, LOOT_COLORS[loot], "small").legend = loot end
+            elseif found.group == "artifacts" then
+                if valid(found.object) and (settings.artifact_markers == "all" or Scan.detected(found)) then
+                    add("artifact" .. found.key, "artifact", found, found.title or T(found.name), nil, "minor")
+                end
             elseif found.group == "hazards" then
                 add(found.group .. found.key, found.kind, found, nil, nil, "minor")
             else
@@ -365,7 +388,7 @@ end
 local LEGEND = {
     { "mark", "Waypoint" }, { "base", "Base" }, { "death", "Death" }, { "exit", "Exit" }, { "place", "Trader or place" },
     { "unopened", "Not opened yet" }, { "full", "Still has items" }, { "empty", "Empty" }, { "body", "Body" },
-    { "hazard", "Anomaly or radiation" }, { "hostile", "Hostile" }, { "person", "Person" }, { "animal", "Animal" },
+    { "hazard", "Anomaly or radiation" }, { "artifact", "Artifact" }, { "hostile", "Hostile" }, { "person", "Person" }, { "animal", "Animal" },
     { "external", "From another mod" },
 }
 
@@ -412,8 +435,8 @@ local function toggleMap(hud, pawn, here, menuOpen)
                 tostring(state.inventoryOpen == true), tostring(menuOpen and not state.inventoryOpen)))
         end
     elseif wanted and not menuOpen then
-        local view, templates = View.screen(pawn), View.templates(hud)
-        if view and templates then BigMap.open(hud, pawn, view, templates, here, T) else log("large map: no screen size or templates") end
+        local view = View.screen(pawn)
+        if view then BigMap.open(hud, pawn, view, View.templates(hud) or {}, here, T) else log("large map: no screen size") end
     elseif wanted then
         log("large map: not opened while a menu is open")
     end
@@ -486,7 +509,7 @@ local function tick()
     local showing = View.step(hud, pawn, options, T)
     if not showing and not open then
         Tiles.save()
-        if state.slot and state.inventoryOpen then Scan.update(here, os.clock(), state.slot, true, false) end
+        if state.slot and (state.inventoryOpen or Scan.watching()) then Scan.update(here, os.clock(), state.slot, state.inventoryOpen == true, false) end
         return
     end
     local facing = rotation.Yaw

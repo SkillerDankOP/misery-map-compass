@@ -32,6 +32,7 @@ local STATICS = {
     BP_RadioactiveWaste_C = { kind = "hazard", name = "Radiation", group = "hazards" },
     BP_InsanityZone_C = { kind = "hazard", name = "Anomaly", group = "hazards" },
     BP_DamageZone_C = { kind = "hazard", name = "Anomaly", group = "hazards" },
+    BP_ArtifactSpawner_C = { kind = "artifact", name = "Artifact", group = "artifacts" },
 }
 local SKIPPED_OWNERS = {
     BP_GlobalInventoryManager_C = true, BP_SGKController_C = true, BP_SGKMasterCharacter_C = true, BP_DungeonDoor_C = true,
@@ -42,7 +43,7 @@ local SKIPPED_OWNERS = {
 local state = {
     found = {}, queue = {}, queued = {}, scanAt = -100, openAt = -100, storageClass = nil,
     creatures = {}, creatureList = {}, creatureIndex = 1, opened = {}, slot = nil,
-    job = nil, bodies = {}, bodyIndex = 0,
+    job = nil, bodies = {}, bodyIndex = 0, watch = {}, closedAt = nil,
 }
 
 local function className(object)
@@ -53,8 +54,33 @@ local function keyOf(spot)
     return string.format("%d,%d,%d", math.floor(spot.X / 10 + 0.5), math.floor(spot.Y / 10 + 0.5), math.floor(spot.Z / 10 + 0.5))
 end
 
+local SAVE_SECONDS, CLOSED_SECONDS = 5, 3
+
+local function openedPath(slot) return Hub.dataPath("opened-" .. slot .. ".txt") end
+
+local function saveOpened()
+    if not state.slot or not state.openedDirty then return end
+    state.openedDirty, state.savedAt = false, os.clock()
+    local lines = {}
+    for key, empty in pairs(state.opened) do lines[#lines + 1] = key .. " " .. (empty and "1" or "0") end
+    table.sort(lines)
+    local file = io.open(openedPath(state.slot), "w")
+    if file then
+        file:write(table.concat(lines, "\n"), "\n")
+        file:close()
+    end
+end
+
 local function loadOpened(slot)
-    state.slot, state.opened = slot, {}
+    saveOpened()
+    state.slot, state.opened, state.openedDirty, state.savedAt = slot, {}, false, os.clock()
+    local file = slot and io.open(openedPath(slot), "r")
+    if not file then return end
+    for line in file:lines() do
+        local key, empty = line:match("^(%-?%d+,%-?%d+,%-?%d+) ([01])$")
+        if key then state.opened[key] = empty == "1" end
+    end
+    file:close()
 end
 
 local function enqueue(object, kind)
@@ -93,7 +119,8 @@ local function resolveContainer(inventory)
     if SKIPPED_OWNERS[ownerClass] then return false end
     local storage = storageClass()
     local generated = (try(function() return owner:GetFullName() end) or ""):find(GENERATED, 1, true) ~= nil
-    if valid(storage) and try(function() return owner:IsA(storage) end) == true and not generated then return false end
+    local owners = try(function() return owner.Owners:GetArrayNum() end) or 0
+    if valid(storage) and try(function() return owner:IsA(storage) end) == true and not generated and owners > 0 then return false end
     local spot = try(function() return owner:K2_GetActorLocation() end)
     if not spot then return nil end
     local character = try(function() return owner.BP_AIComponent end)
@@ -111,7 +138,16 @@ local function resolve(entry)
     local spot = try(function() return entry.object:K2_GetActorLocation() end)
     if not spot then return nil end
     local info = STATICS[entry.kind]
-    return { kind = info.kind, group = info.group, X = spot.X, Y = spot.Y, Z = spot.Z, key = keyOf(spot), name = info.name }
+    local found = { kind = info.kind, group = info.group, X = spot.X, Y = spot.Y, Z = spot.Z, key = keyOf(spot), name = info.name }
+    if info.kind == "artifact" then
+        found.object = entry.object
+        found.title = try(function() return entry.object.Name:ToString() end)
+    end
+    return found
+end
+
+function Scan.detected(found)
+    return valid(found.object) and try(function() return found.object.Visible end) == true
 end
 
 local SOURCES = { "BP_MasterInventory_C" }
@@ -170,6 +206,10 @@ local function checkBodies()
         state.bodyIndex = state.bodyIndex % #bodies + 1
         local found = bodies[state.bodyIndex]
         found.dead = valid(found.owner) and dead(found.owner) == true
+        if found.dead then
+            local spot = try(function() return found.owner:K2_GetActorLocation() end)
+            if spot then found.X, found.Y, found.Z = spot.X, spot.Y, spot.Z end
+        end
     end
 end
 
@@ -228,6 +268,11 @@ local function openInventories()
     return list
 end
 
+local function recordOpened(found, inventory)
+    local empty = usedCells(inventory) == 0
+    if state.opened[found.key] ~= empty then state.opened[found.key], state.openedDirty = empty, true end
+end
+
 local function trackOpened()
     for _, inventory in ipairs(openInventories()) do
         local address = inventory:GetAddress()
@@ -236,8 +281,23 @@ local function trackOpened()
             found = resolveContainer(inventory)
             state.found[address] = found or false
         end
-        if found then state.opened[found.key] = usedCells(inventory) == 0 end
+        if found then
+            recordOpened(found, inventory)
+            state.watch[address] = { found = found, inventory = inventory }
+        end
     end
+end
+
+local function recheckClosed(now)
+    state.closedAt = state.closedAt or now
+    for address, entry in pairs(state.watch) do
+        if valid(entry.inventory) then recordOpened(entry.found, entry.inventory) else state.watch[address] = nil end
+    end
+    if now - state.closedAt >= CLOSED_SECONDS then state.watch, state.closedAt = {}, nil end
+end
+
+function Scan.watching()
+    return next(state.watch) ~= nil
 end
 
 function Scan.update(here, now, slot, inventoryOpen, creatures)
@@ -257,10 +317,16 @@ function Scan.update(here, now, slot, inventoryOpen, creatures)
     state.ticks = (state.ticks or 0) + 1
     if state.ticks % BODY_TICKS == 0 then checkBodies() end
     if creatures then trackCreatures(here) end
-    if inventoryOpen and now - state.openAt >= OPEN_SECONDS then
-        state.openAt = now
-        trackOpened()
+    if now - state.openAt >= OPEN_SECONDS then
+        if inventoryOpen then
+            state.openAt, state.closedAt = now, nil
+            trackOpened()
+        elseif next(state.watch) then
+            state.openAt = now
+            recheckClosed(now)
+        end
     end
+    if state.openedDirty and now - (state.savedAt or -100) >= SAVE_SECONDS then saveOpened() end
 end
 
 function Scan.each(groups, visit)
@@ -312,8 +378,10 @@ function Scan.debug()
 end
 
 function Scan.reset()
+    saveOpened()
     state.found, state.queue, state.queued, state.creatures, state.creatureList, state.scanAt = {}, {}, {}, {}, {}, -100
     state.job, state.bodies, state.bodyIndex, state.opened, state.slot = nil, {}, 0, {}, nil
+    state.watch, state.closedAt = {}, nil
 end
 
 return Scan

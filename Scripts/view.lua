@@ -12,7 +12,8 @@ local COLORS = {
     exit = { R = 0.4, G = 0.82, B = 0.95, A = 1 },
     place = { R = 0.75, G = 0.85, B = 1, A = 0.95 },
     hazard = { R = 0.72, G = 0.45, B = 0.95, A = 0.9 },
-    body = { R = 0.8, G = 0.55, B = 0.45, A = 0.85 },
+    body = { R = 0.35, G = 0.78, B = 0.66, A = 0.9 },
+    artifact = { R = 1, G = 0.35, B = 0.75, A = 1 },
     hostile = { R = 1, G = 0.2, B = 0.15, A = 1 },
     person = { R = 0.95, G = 0.55, B = 0.5, A = 0.95 },
     animal = { R = 0.95, G = 0.7, B = 0.3, A = 0.95 },
@@ -44,12 +45,20 @@ local function firstText(root)
     end
 end
 
+local templateCache = {}
+
 local function templates(hud)
+    local key = hud:GetAddress()
+    local found = templateCache[key]
+    if found and valid(found.canvas) and valid(found.text) then return found end
     local hudRoot = UI.treeRoot(hud)
-    local itemName = hudRoot and UI.find(hudRoot, "BP_ItemName")
+    local itemName = try(function() return hud.BP_ItemName end)
+    if not valid(itemName) then itemName = hudRoot and UI.find(hudRoot, "BP_ItemName") end
     local root = valid(itemName) and UI.treeRoot(itemName)
     if not root then return nil end
-    return { canvas = hudRoot, plate = UI.find(root, "Backround"), text = firstText(root) }
+    found = { canvas = hudRoot, plate = UI.find(root, "Backround"), text = firstText(root) }
+    templateCache = { [key] = found }
+    return found
 end
 
 local function screen(pawn)

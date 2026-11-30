@@ -1,5 +1,5 @@
 ![](media/banner-7404153e29.png)
-![](media/badges-en-7a1889f8cd.png)
+![](media/badges-en-81e8ba1224.png)
 
 A map you fill in as you explore, a mini-map and a compass bar, so you always know where home, loot and the way out are.
 
@@ -12,9 +12,9 @@ A map you fill in as you explore, a mini-map and a compass bar, so you always kn
 - **Mini-map**: the same map in a corner, turning with your view or staying north-up.
 - **Compass**: a heading strip in the game's own style, with waypoints, your base, the nearest exit and your last death, with distances. A tick on the strip shows each one's exact direction, and close labels stack instead of overlapping. Optionally it only shows while you hold up the game's compass.
 ![](media/compass.gif)
-- **Loot markers**: containers you opened show whether they still hold items or are empty; unopened containers and bodies show faintly once you have seen the spot.
+- **Loot markers**: containers you opened show whether they still hold items or are empty; unopened containers and bodies show faintly once you have seen the spot. Searched ones can be hidden, either once they are empty or all of them.
 - **Places**: traders, wells, workbenches and cars, and the nearest exit of the area you are in.
-- **Optional**: people and animals nearby, and anomalies and radiation you have seen. Both are off by default.
+- **Optional**: people and animals nearby, anomalies and radiation you have seen, and artifacts, either once your detector finds them or all of them. All are off by default.
 - **Base**: containers you named or gave a role in [Storage Overhaul: Sort, Deposit, Base Overview](https://steamcommunity.com/sharedfiles/filedetails/?id=3847015855) mark your base automatically.
 - Every part can be changed or switched off on the Mods page.
 
