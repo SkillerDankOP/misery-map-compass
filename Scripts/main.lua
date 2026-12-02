@@ -130,10 +130,11 @@ local function northBearing(pawn, here)
     state.northAt = now
     local point = try(function()
         local location = pawn.NorthLocation
-        return { X = location.X, Y = location.Y }
+        return { X = tonumber(location.X), Y = tonumber(location.Y) }
     end)
-    local dx, dy = point and point.X - here.X, point and point.Y - here.Y
-    if not point or (point.X == 0 and point.Y == 0) or dx * dx + dy * dy < 1 then
+    local x, y = point and point.X, point and point.Y
+    local dx, dy = x and x - here.X, y and y - here.Y
+    if not (dx and dy) or (x == 0 and y == 0) or dx * dx + dy * dy < 1 then
         state.north = View.NORTH_YAW
     else
         state.north = math.deg(math.atan(dy, dx))
@@ -175,7 +176,7 @@ local function saveSlot()
     return slot and (slot:gsub("[^%w_%-]", "_")) or nil
 end
 
-local function marksPath() return Hub.dataPath("marks-" .. state.slot .. ".txt") end
+local function marksName() return "marks-" .. state.slot .. ".txt" end
 
 local function loadMarks()
     if state.marks and os.clock() - state.slotAt < SLOT_SECONDS then return state.marks end
@@ -184,15 +185,11 @@ local function loadMarks()
     if not slot then return state.marks or { marks = {}, death = nil } end
     if state.marks and state.slot == slot then return state.marks end
     state.slot, state.marks = slot, { marks = {}, death = nil }
-    local file = io.open(marksPath(), "r")
-    if file then
-        for line in file:lines() do
-            local kind, x, y, z = line:match("^(%a+)%s+(%-?[%d.]+)%s+(%-?[%d.]+)%s+(%-?[%d.]+)")
-            local spot = kind and { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
-            if kind == "mark" then state.marks.marks[#state.marks.marks + 1] = spot end
-            if kind == "death" then state.marks.death = spot end
-        end
-        file:close()
+    for line in (Hub.readData(marksName()) or ""):gmatch("[^\r\n]+") do
+        local kind, x, y, z = line:match("^(%a+)%s+(%-?[%d.]+)%s+(%-?[%d.]+)%s+(%-?[%d.]+)")
+        local spot = kind and { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
+        if kind == "mark" then state.marks.marks[#state.marks.marks + 1] = spot end
+        if kind == "death" then state.marks.death = spot end
     end
     return state.marks
 end
@@ -203,11 +200,7 @@ local function saveMarks()
     local function add(kind, spot) lines[#lines + 1] = string.format("%s %.0f %.0f %.0f", kind, spot.X, spot.Y, spot.Z) end
     for _, spot in ipairs(state.marks.marks) do add("mark", spot) end
     if state.marks.death then add("death", state.marks.death) end
-    local file = io.open(marksPath(), "w")
-    if file then
-        file:write(table.concat(lines, "\n"), "\n")
-        file:close()
-    end
+    Hub.writeData(marksName(), table.concat(lines, "\n") .. "\n")
 end
 
 local function markHere()
@@ -215,6 +208,10 @@ local function markHere()
     local here = pawn and try(function() return pawn:K2_GetActorLocation() end)
     if not here then return end
     local marks = loadMarks().marks
+    if not state.slot then
+        log("mark not saved: no save is loaded")
+        return
+    end
     if #marks >= MARK_LIMIT then table.remove(marks, 1) end
     marks[#marks + 1] = { X = here.X, Y = here.Y, Z = here.Z }
     saveMarks()
@@ -223,6 +220,10 @@ end
 
 local function clearMarks()
     loadMarks().marks = {}
+    if not state.slot then
+        log("marks not cleared: no save is loaded")
+        return
+    end
     saveMarks()
     log("cleared marks")
 end
@@ -456,8 +457,9 @@ local function shareScreen(bigMap, minimap)
     end
 end
 
-local function forgetWorld()
+local function forgetWorld(live)
     BigMap.destroy()
+    if live then View.destroy() else View.forget() end
     shareScreen(false, false)
     Scan.reset()
     Tiles.reset()
@@ -471,13 +473,13 @@ local function tick()
     if not valid(hud) or not pawn then
         if state.world then
             state.world = nil
-            forgetWorld()
+            forgetWorld(valid(hud))
         end
         return
     end
     local world = hud:GetAddress() .. ":" .. pawn:GetAddress()
     if state.world ~= world then
-        if state.world then forgetWorld() end
+        if state.world then forgetWorld(true) end
         state.world = world
     end
     if not valid(state.gameplay) then state.gameplay = StaticFindObject("/Script/Engine.Default__GameplayStatics") end

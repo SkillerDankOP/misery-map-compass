@@ -42,7 +42,7 @@ local SKIPPED_OWNERS = {
 
 local state = {
     found = {}, queue = {}, queued = {}, scanAt = -100, openAt = -100, storageClass = nil,
-    creatures = {}, creatureList = {}, creatureIndex = 1, opened = {}, slot = nil,
+    creatures = {}, creatureList = {}, creatureIndex = 1, opened = {}, sessionOpened = {}, slot = nil,
     job = nil, bodies = {}, bodyIndex = 0, watch = {}, closedAt = nil,
 }
 
@@ -56,7 +56,7 @@ end
 
 local SAVE_SECONDS, CLOSED_SECONDS = 5, 3
 
-local function openedPath(slot) return Hub.dataPath("opened-" .. slot .. ".txt") end
+local function openedName(slot) return "opened-" .. slot .. ".txt" end
 
 local function saveOpened()
     if not state.slot or not state.openedDirty then return end
@@ -64,31 +64,38 @@ local function saveOpened()
     local lines = {}
     for key, empty in pairs(state.opened) do lines[#lines + 1] = key .. " " .. (empty and "1" or "0") end
     table.sort(lines)
-    local file = io.open(openedPath(state.slot), "w")
-    if file then
-        file:write(table.concat(lines, "\n"), "\n")
-        file:close()
-    end
+    Hub.writeData(openedName(state.slot), table.concat(lines, "\n") .. "\n")
 end
 
 local function loadOpened(slot)
     saveOpened()
-    state.slot, state.opened, state.openedDirty, state.savedAt = slot, {}, false, os.clock()
-    local file = slot and io.open(openedPath(slot), "r")
-    if not file then return end
-    for line in file:lines() do
+    state.slot, state.opened, state.sessionOpened, state.openedDirty, state.savedAt = slot, {}, {}, false, os.clock()
+    for line in ((slot and Hub.readData(openedName(slot))) or ""):gmatch("[^\r\n]+") do
         local key, empty = line:match("^(%-?%d+,%-?%d+,%-?%d+) ([01])$")
         if key then state.opened[key] = empty == "1" end
     end
-    file:close()
+end
+
+local function moved(found, object, kind)
+    local actor = object
+    if kind == "inventory" then
+        actor = try(function() return object:GetOwner() end)
+        if not valid(actor) then return false end
+    end
+    local spot = try(function() return actor:K2_GetActorLocation() end)
+    return spot ~= nil and keyOf(spot) ~= found.key
 end
 
 local function enqueue(object, kind)
     local address = object:GetAddress()
-    if state.found[address] ~= nil or state.queued[address] then return address end
+    if state.queued[address] then return address, false end
+    local found = state.found[address]
+    local checked = found and not found.ai
+    if checked and moved(found, object, kind) then state.found[address], found = nil, nil end
+    if found ~= nil then return address, checked end
     state.queued[address] = true
     state.queue[#state.queue + 1] = { object = object, address = address, kind = kind }
-    return address
+    return address, checked
 end
 
 local function dead(character)
@@ -126,8 +133,10 @@ local function resolveContainer(inventory)
     local character = try(function() return owner.BP_AIComponent end)
     local kind = (valid(character) or ownerClass:find("DeadBody", 1, true)) and "body" or "container"
     local name = try(function() return inventory.InventoryDetails[CONTAINER_NAME] end)
+    local key = keyOf(spot)
+    if generated and state.opened[key] ~= nil then state.opened[key], state.openedDirty = nil, true end
     return {
-        kind = kind, group = "loot", X = spot.X, Y = spot.Y, Z = spot.Z, key = keyOf(spot), owner = owner,
+        kind = kind, group = "loot", X = spot.X, Y = spot.Y, Z = spot.Z, key = key, owner = owner,
         name = type(name) == "string" and name or "", ai = valid(character), generated = generated,
     }
 end
@@ -179,8 +188,13 @@ local function stepScan()
             job.objects, job.source = nil, job.source + 1
         else
             job.index = job.index + 1
-            if valid(object) then job.seen[enqueue(object, job.kind)] = true end
-            budget = budget - 1
+            local checked = false
+            if valid(object) then
+                local address
+                address, checked = enqueue(object, job.kind)
+                job.seen[address] = true
+            end
+            budget = budget - (checked and 2 or 1)
         end
     end
 end
@@ -270,13 +284,23 @@ end
 
 local function recordOpened(found, inventory)
     local empty = usedCells(inventory) == 0
-    if state.opened[found.key] ~= empty then state.opened[found.key], state.openedDirty = empty, true end
+    if found.generated then
+        state.sessionOpened[found.key] = empty
+    elseif state.opened[found.key] ~= empty then
+        state.opened[found.key], state.openedDirty = empty, true
+    end
+end
+
+local function openedOf(found)
+    if found.generated then return state.sessionOpened[found.key] end
+    return state.opened[found.key]
 end
 
 local function trackOpened()
     for _, inventory in ipairs(openInventories()) do
         local address = inventory:GetAddress()
         local found = state.found[address]
+        if found and not found.ai and moved(found, inventory, "inventory") then found = nil end
         if found == nil then
             found = resolveContainer(inventory)
             state.found[address] = found or false
@@ -334,8 +358,7 @@ function Scan.each(groups, visit)
         if found and groups[found.group] then
             if found.ai and not found.dead then found = nil end
             if found then
-                local opened = state.opened[found.key]
-                visit(found, opened)
+                visit(found, openedOf(found))
             end
         end
     end
@@ -360,9 +383,7 @@ function Scan.fingerprints(regionSize)
     local result = {}
     for tile, list in pairs(keys) do
         table.sort(list)
-        local hash = 5381
-        for char in table.concat(list, ";"):gmatch(".") do hash = (hash * 33 + char:byte()) % 2147483647 end
-        result[tile] = tostring(hash)
+        result[tile] = table.concat(list, ";")
     end
     return result
 end
@@ -380,7 +401,7 @@ end
 function Scan.reset()
     saveOpened()
     state.found, state.queue, state.queued, state.creatures, state.creatureList, state.scanAt = {}, {}, {}, {}, {}, -100
-    state.job, state.bodies, state.bodyIndex, state.opened, state.slot = nil, {}, 0, {}, nil
+    state.job, state.bodies, state.bodyIndex, state.opened, state.sessionOpened, state.slot = nil, {}, 0, {}, {}, nil
     state.watch, state.closedAt = {}, nil
 end
 

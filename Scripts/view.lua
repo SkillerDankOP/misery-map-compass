@@ -25,7 +25,7 @@ local COMPASS_WIDTH_SHARE, COMPASS_HEIGHT_FONTS, COMPASS_SPAN, TICK_STEP, TICK_F
 local STRIP_FROM, STRIP_TO = -90, 450
 local PIXEL_SLACK, ANGLE_SLACK = 0.25, 0.1
 local TICK_WIDTH_FONTS, TICK_HEIGHT_SHARE, GLYPH_SHARE, LABEL_GAP_FONTS, LINE_FONTS, LABEL_ROWS, MEASURE_TICKS = 0.12, 0.3, 0.55, 0.6, 1.2, 3, 2
-local SCREEN_CHECK_SECONDS = 1
+local SCREEN_CHECK_SECONDS, IDLE_SECONDS = 1, 10
 View.NORTH_YAW = 90
 local HEADINGS = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }
 
@@ -119,9 +119,9 @@ local function label(hud, template, text, color, sizeShare)
     if not valid(block) then return nil end
     if valid(template) then UI.copyStyle(block, template) end
     pcall(function() block:SetVisibility(PASS_THROUGH) end)
-    if sizeShare then
+    local font = sizeShare and UI.structValue(block, "Font", "font")
+    if font then
         pcall(function()
-            local font = block.Font
             font.Size = math.max(1, math.floor(font.Size * sizeShare + 0.5))
             block:SetFont(font)
         end)
@@ -210,6 +210,11 @@ function View.destroy()
     state.compass, state.map, state.hud, state.screen = nil, nil, nil, nil
 end
 
+function View.forget()
+    state.compass, state.map, state.hud, state.screen = nil, nil, nil, nil
+    templateCache = {}
+end
+
 local function ensure(hud, wantCompass, wantMap, T)
     local address = hud:GetAddress()
     if state.hud ~= address then
@@ -281,7 +286,7 @@ local function markerLabel(compass, marker)
     if entry and valid(entry.block) then return entry end
     local block = label(compass.hud, compass.t.text, "", colorOf(marker), TICK_FONT_SHARE)
     if not block then return nil end
-    entry = { block = block, slot = addTo(compass.root, block, 0.5, 0, true), text = "" }
+    entry = { block = block, slot = addTo(compass.root, block, 0.5, 0, true), text = "", seen = os.clock() }
     entry.tick = dot(compass.hud, colorOf(marker))
     entry.tickSlot = entry.tick and addTo(compass.root, entry.tick, 0.5, 1, false)
     sizeTick(compass, entry)
@@ -326,11 +331,11 @@ function View.updateCompass(yaw, markers, north)
         pcall(function() compass.strip:SetRenderTranslation({ X = offset, Y = 0 }) end)
     end
     local reach = half * 0.92
-    local used, placed = {}, {}
+    local used, placed, now = {}, {}, os.clock()
     for _, marker in ipairs(markers) do
         local entry = marker.pin and markerLabel(compass, marker)
         if entry and entry.slot then
-            used[marker.key] = true
+            used[marker.key], entry.seen = true, now
             if entry.text ~= marker.text then
                 entry.text = marker.text
                 UI.setText(entry.block, marker.text)
@@ -353,8 +358,14 @@ function View.updateCompass(yaw, markers, north)
     stack(compass, placed)
     for key, entry in pairs(compass.markers) do
         if not used[key] then
-            show(entry.block, false)
-            show(entry.tick, false)
+            if now - entry.seen >= IDLE_SECONDS then
+                remove(entry.block)
+                remove(entry.tick)
+                compass.markers[key] = nil
+            else
+                show(entry.block, false)
+                show(entry.tick, false)
+            end
         end
     end
 end
@@ -384,7 +395,7 @@ local function mapDot(map, marker)
     if entry and valid(entry.image) then return entry end
     local image = dot(map.hud, colorOf(marker), 45)
     if not image then return nil end
-    entry = { image = image, slot = addTo(map.root, image, 0.5, 0.5, false) }
+    entry = { image = image, slot = addTo(map.root, image, 0.5, 0.5, false), seen = os.clock() }
     if entry.slot and map.dotSize then place(entry.slot, 0, 0, map.dotSize, map.dotSize) end
     entry.small = marker.small
     if entry.slot and map.dotSize and marker.small then place(entry.slot, 0, 0, map.dotSize * SMALL_SHARE, map.dotSize * SMALL_SHARE) end
@@ -394,8 +405,13 @@ end
 
 local function tileImage(map, tile)
     local entry = map.tiles[tile.key]
-    if entry and valid(entry.image) and entry.target == tile.display then return entry end
-    if entry then remove(entry.image) end
+    local display = valid(tile.display)
+    if display and entry and valid(entry.image) and entry.target == tile.display then return entry end
+    if entry then
+        remove(entry.image)
+        map.tiles[tile.key] = nil
+    end
+    if not display then return nil end
     local image = UI.make(map.hud, "Image")
     if not valid(image) then return nil end
     pcall(function()
@@ -466,7 +482,7 @@ function View.updateMap(here, yaw, rangeMeters, tiles, tileSize, markers, facing
     local radians = math.rad(yaw)
     local cosine, sine = math.cos(radians), math.sin(radians)
     local limit = map.area / 2 - map.dotSize / 2
-    local used = {}
+    local used, now = {}, os.clock()
     for _, marker in ipairs(markers) do
         local dx, dy = marker.X - here.X, marker.Y - here.Y
         local forward, right = dx * cosine + dy * sine, -dx * sine + dy * cosine
@@ -474,14 +490,21 @@ function View.updateMap(here, yaw, rangeMeters, tiles, tileSize, markers, facing
         local edge = math.max(math.abs(x), math.abs(y))
         local entry = (marker.pin or edge <= limit) and mapDot(map, marker)
         if entry and entry.slot then
-            used[marker.key] = true
+            used[marker.key], entry.seen = true, now
             if edge > limit then x, y = x * limit / edge, y * limit / edge end
             show(entry.image, true)
             moveTo(entry, map.size / 2 + x, map.size / 2 + y)
         end
     end
     for key, entry in pairs(map.dots) do
-        if not used[key] then show(entry.image, false) end
+        if not used[key] then
+            if now - entry.seen >= IDLE_SECONDS then
+                remove(entry.image)
+                map.dots[key] = nil
+            else
+                show(entry.image, false)
+            end
+        end
     end
 end
 

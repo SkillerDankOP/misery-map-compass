@@ -40,15 +40,13 @@ end
 
 local function keyOf(tx, ty, floor) return tx .. "_" .. ty .. "_" .. floor end
 
-local function revealPath() return Hub.dataPath("reveal-" .. state.slot .. ".txt") end
+local function revealName() return "reveal-" .. state.slot .. ".txt" end
 
 local function loadRevealed(slot)
     state.slot, state.revealed, state.sigs, state.sigsChecked, state.dirty = slot, {}, {}, false, false
-    local file = io.open(revealPath(), "r")
-    if not file then return end
-    for line in file:lines() do
+    for line in (Hub.readData(revealName()) or ""):gmatch("[^\r\n]+") do
         local key, cells = line:match("^(%-?%d+_%-?%d+_[%w%-]+)%s+(%S+)")
-        local sigTile, sig = line:match("^sig%s+(%-?%d+_%-?%d+)%s+(%d+)")
+        local sigTile, sig = line:match("^sig%s+(%-?%d+_%-?%d+)%s+(%S+)")
         if sigTile then state.sigs[sigTile] = sig end
         if key then
             local set = {}
@@ -56,7 +54,6 @@ local function loadRevealed(slot)
             state.revealed[key] = set
         end
     end
-    file:close()
 end
 
 function Tiles.save()
@@ -70,11 +67,7 @@ function Tiles.save()
     end
     for tile, sig in pairs(state.sigs or {}) do lines[#lines + 1] = "sig " .. tile .. " " .. sig end
     table.sort(lines)
-    local file = io.open(revealPath(), "w")
-    if not file then return end
-    file:write(table.concat(lines, "\n"), "\n")
-    file:close()
-    state.dirty = false
+    if Hub.writeData(revealName(), table.concat(lines, "\n") .. "\n") then state.dirty = false end
 end
 
 local function destroy(component)
@@ -84,6 +77,14 @@ end
 local function release(tile)
     destroy(tile.capture)
     destroy(tile.pin)
+end
+
+local function drop(tile)
+    release(tile)
+    if state.tiles[tile.key] == tile then
+        state.tiles[tile.key] = nil
+        state.count = state.count - 1
+    end
 end
 
 function Tiles.reset()
@@ -126,7 +127,8 @@ local function component(pawn, target, configure)
 end
 
 local function foliage(hit)
-    local owner = try(function() return hit.Component:Get():GetOwner() end)
+    local struck = try(function() return hit.Component:Get() end)
+    local owner = valid(struck) and try(function() return struck:GetOwner() end)
     return valid(owner) and UI.className(owner) == "InstancedFoliageActor"
 end
 
@@ -189,16 +191,18 @@ local function drawCells(tile, cells)
     if not rendering or not valid(tile.display) or not valid(tile.source) or not valid(state.pawnObject) then return end
     local canvasOut, sizeOut, context = {}, {}, {}
     local ok = pcall(function() rendering:BeginDrawCanvasToRenderTarget(state.pawnObject, tile.display, canvasOut, sizeOut, context) end)
-    local canvas = ok and canvasOut.Canvas
-    if not valid(canvas) or not valid(context.RenderTarget) then return end
-    local step, share = TARGET_SIZE / CELLS, 1 / CELLS
-    pcall(function()
-        for _, index in ipairs(cells) do
-            local row, column = index // CELLS, index % CELLS
-            canvas:K2_DrawTexture(tile.source, { X = column * step, Y = row * step }, { X = step, Y = step },
-                { X = column * share, Y = row * share }, { X = share, Y = share }, BRIGHT, ADDITIVE, 0, { X = 0.5, Y = 0.5 })
-        end
-    end)
+    if not ok then return end
+    local canvas = canvasOut.Canvas
+    if valid(canvas) and valid(context.RenderTarget) then
+        local step, share = TARGET_SIZE / CELLS, 1 / CELLS
+        pcall(function()
+            for _, index in ipairs(cells) do
+                local row, column = index // CELLS, index % CELLS
+                canvas:K2_DrawTexture(tile.source, { X = column * step, Y = row * step }, { X = step, Y = step },
+                    { X = column * share, Y = row * share }, { X = share, Y = share }, BRIGHT, ADDITIVE, 0, { X = 0.5, Y = 0.5 })
+            end
+        end)
+    end
     pcall(function() rendering:EndDrawCanvasToRenderTarget(state.pawnObject, context) end)
 end
 
@@ -228,9 +232,7 @@ local function evict()
         if tile.used < state.used - 1 and (not oldest or tile.used < oldest.used) then oldest = tile end
     end
     if not oldest then return false end
-    release(oldest)
-    state.tiles[oldest.key] = nil
-    state.count = state.count - 1
+    drop(oldest)
     return true
 end
 
@@ -259,7 +261,10 @@ end
 
 local function capture(pawn, tile, here)
     local component = tile.capture
-    if not valid(component) then return false end
+    if not valid(component) or not valid(tile.display) then
+        drop(tile)
+        return false
+    end
     local x, y = bounds(tile)
     local indoor = tile.floor ~= "out"
     local height = indoor and math.max(CEILING_MIN, (state.ceiling or CEILING_MIN) - CEILING_GAP) or SKY_HEIGHT
@@ -443,6 +448,19 @@ function Tiles.needsGeneration()
     return state.slot ~= nil and not state.sigsChecked
 end
 
+local function keySet(text)
+    local set = {}
+    for key in text:gmatch("[^;]+") do set[key] = true end
+    return set
+end
+
+local function covers(outer, inner)
+    for key in pairs(inner) do
+        if not outer[key] then return false end
+    end
+    return true
+end
+
 function Tiles.checkGeneration(fingerprints)
     if state.sigsChecked or not state.slot then return end
     state.sigsChecked = true
@@ -452,9 +470,14 @@ function Tiles.checkGeneration(fingerprints)
     local reset = 0
     for region in pairs(regions) do
         local current, stored = fingerprints[region], state.sigs[region]
-        if current and stored and stored ~= current then
-            changed[region] = true
-            reset = reset + 1
+        if current and stored and stored ~= current and stored:find(",", 1, true) then
+            local now, before = keySet(current), keySet(stored)
+            if covers(before, now) then
+                current = nil
+            elseif not covers(now, before) then
+                changed[region] = true
+                reset = reset + 1
+            end
         end
         if current then state.sigs[region] = current end
     end
@@ -523,7 +546,9 @@ function Tiles.visible(here, reach)
     for tx = math.floor((here.X - reach) / TILE), math.floor((here.X + reach) / TILE) do
         for ty = math.floor((here.Y - reach) / TILE), math.floor((here.Y + reach) / TILE) do
             local tile = state.tiles[keyOf(tx, ty, floor)]
-            if tile and tile.captured then
+            if tile and not valid(tile.display) then
+                drop(tile)
+            elseif tile and tile.captured then
                 tile.used = state.used
                 list[#list + 1] = tile
             end

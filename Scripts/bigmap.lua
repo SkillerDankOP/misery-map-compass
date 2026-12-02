@@ -7,7 +7,7 @@ local VISIBLE, COLLAPSED, SELF_ONLY, PASS_THROUGH, CLIP_TO_BOUNDS = 0, 1, 4, 3, 
 local FRAME_SHARE, INSET_SHARE, DOT_SHARE, ARROW_SHARE = 0.86, 0.025, 0.018, 0.035
 local MIN_METERS, MAX_METERS, START_METERS, ZOOM_STEP, WHEEL_UNIT = 40, 1600, 240, 1.25, 50
 local DRAG_PIXELS, PICK_PIXELS, PIXEL_SLACK = 5, 14, 0.25
-local SMALL_METERS, SMALL_SHARE = 500, 0.6
+local SMALL_METERS, SMALL_SHARE, IDLE_SECONDS = 500, 0.6, 10
 local LEGEND_ROW_SHARE, LEGEND_WIDTH_SHARE = 0.04, 0.3
 local BACKDROP = { R = 0, G = 0, B = 0, A = 0.72 }
 local GROUND = { R = 0.035, G = 0.035, B = 0.03, A = 1 }
@@ -58,10 +58,10 @@ local function text(hud, template, value, color, share)
     local block = UI.make(hud, "TextBlock")
     if not valid(block) then return nil end
     if valid(template) then UI.copyStyle(block, template) end
+    local font = share and UI.structValue(block, "Font", "font")
     pcall(function()
         block:SetVisibility(PASS_THROUGH)
-        if share then
-            local font = block.Font
+        if font then
             font.Size = math.max(1, math.floor(font.Size * share + 0.5))
             block:SetFont(font)
         end
@@ -244,8 +244,11 @@ end
 
 local function tileImage(built, tile)
     local entry = built.tiles[tile.key]
-    if entry and valid(entry.image) and entry.target == tile.display then return entry end
+    local display = valid(tile.display)
+    if display and entry and valid(entry.image) and entry.target == tile.display then return entry end
     if entry and valid(entry.image) then pcall(function() entry.image:RemoveFromParent() end) end
+    built.tiles[tile.key] = nil
+    if not display then return nil end
     local widget = UI.make(built.hud, "Image")
     if not valid(widget) then return nil end
     pcall(function()
@@ -262,7 +265,7 @@ end
 local function markerEntry(built, marker, color, labelled)
     local entry = built.dots[marker.key]
     if entry and valid(entry.dot) then return entry end
-    entry = { dot = image(built.hud, color, 45), label = labelled and text(built.hud, built.t.text, "", color, 0.7) or nil }
+    entry = { dot = image(built.hud, color, 45), label = labelled and text(built.hud, built.t.text, "", color, 0.7) or nil, seen = os.clock() }
     if entry.dot then entry.dotSlot = add(built.marks, entry.dot, 0.5, 0.5) end
     if entry.label then
         entry.labelSlot = add(built.marks, entry.label, 0, 0.5)
@@ -274,6 +277,10 @@ end
 
 local function setShown(widget, visible)
     if valid(widget) then pcall(function() widget:SetVisibility(visible and PASS_THROUGH or COLLAPSED) end) end
+end
+
+local function remove(widget)
+    if valid(widget) then pcall(function() widget:RemoveFromParent() end) end
 end
 
 local function draw(built, tiles, tileSize, markers, colorOf, here, facing)
@@ -306,13 +313,14 @@ local function draw(built, tiles, tileSize, markers, colorOf, here, facing)
         built.panX, built.panY = panX, panY
         pcall(function() built.pan:SetRenderTranslation({ X = panX, Y = panY }) end)
     end
-    local used = {}
+    local used, now = {}, os.clock()
     for _, marker in ipairs(markers) do
         local x, y = toArea(built, marker.X, marker.Y)
         local inside = x >= 0 and y >= 0 and x <= built.area_px and y <= built.area_px and not (marker.small and built.meters > SMALL_METERS)
         local entry = (inside or built.dots[marker.key]) and markerEntry(built, marker, colorOf(marker), marker.label)
         if entry then
             used[marker.key] = true
+            if inside then entry.seen = now end
             local moved = entry.x ~= x or entry.y ~= y or entry.inside ~= inside
             if moved then
                 entry.x, entry.y, entry.inside = x, y, inside
@@ -329,7 +337,11 @@ local function draw(built, tiles, tileSize, markers, colorOf, here, facing)
         end
     end
     for key, entry in pairs(built.dots) do
-        if not used[key] and entry.inside ~= false then
+        if now - entry.seen >= IDLE_SECONDS then
+            remove(entry.dot)
+            remove(entry.label)
+            built.dots[key] = nil
+        elseif not used[key] and entry.inside ~= false then
             entry.inside = false
             setShown(entry.dot, false)
             setShown(entry.label, false)
