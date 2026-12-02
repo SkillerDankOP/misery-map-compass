@@ -1,5 +1,5 @@
 ![](media/banner-7404153e29.png)
-![](media/badges-en-6705466034.png)
+![](media/badges-en-7b7d9ecdea.png)
 
 A map you fill in as you explore, a mini-map and a compass bar, so you always know where home, loot and the way out are.
 
@@ -25,7 +25,7 @@ A map you fill in as you explore, a mini-map and a compass bar, so you always kn
 ## Notes
 - The map is drawn unlit so it stays readable at night.
 - Each area is captured once and then reused, so the mini-map costs almost nothing per frame.
-- Waypoints, opened containers and explored areas are saved per save slot in %LOCALAPPDATA%\MISERY\Saved\MiseryMods.MiseryMap.*
+- Waypoints, opened containers and explored areas are saved per save slot in files named MiseryMods.MiseryMap.* in %LOCALAPPDATA%\MISERY\Saved
 - For modders: other Hub mods can put their own markers on the map and compass; see the [modding guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/modding.md).
 - Tested in single-player. Co-op is untested.
 
