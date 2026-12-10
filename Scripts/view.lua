@@ -1,7 +1,13 @@
 local View = {}
 
 local UI = Hub.ui
-local valid, try = UI.valid, UI.try
+local Safe = require("safe")
+local valid, try, call, get = Safe.valid, UI.try, Safe.call, Safe.get
+
+local function fontSize(block)
+    local font = get(block, "Font")
+    return font ~= nil and get(font, "Size") or nil
+end
 
 local COLORS = {
     player = { R = 0.95, G = 0.93, B = 0.85, A = 1 },
@@ -24,8 +30,9 @@ local MARGIN_SHARE, INSET_SHARE, DOT_SHARE, HEADING_SHARE = 0.025, 0.035, 0.05, 
 local COMPASS_WIDTH_SHARE, COMPASS_HEIGHT_FONTS, COMPASS_SPAN, TICK_STEP, TICK_FONT_SHARE = 0.34, 2.4, 180, 15, 0.7
 local STRIP_FROM, STRIP_TO = -90, 450
 local PIXEL_SLACK, ANGLE_SLACK = 0.25, 0.1
-local TICK_WIDTH_FONTS, TICK_HEIGHT_SHARE, GLYPH_SHARE, LABEL_GAP_FONTS, LINE_FONTS, LABEL_ROWS, MEASURE_TICKS = 0.12, 0.3, 0.55, 0.6, 1.2, 3, 2
-local SCREEN_CHECK_SECONDS, IDLE_SECONDS = 1, 10
+local TICK_WIDTH_FONTS, TICK_HEIGHT_SHARE, GLYPH_SHARE, LABEL_GAP_FONTS, LINE_FONTS, LABEL_ROWS, MEASURE_TICKS = 0.12, 0.3, 0.9, 0.6, 1.6, 3, 2
+local REMEASURE_TICKS = 30
+local SCREEN_CHECK_SECONDS, IDLE_SECONDS, TOAST_SECONDS = 1, 10, 0.1
 View.NORTH_YAW = 90
 local HEADINGS = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }
 
@@ -167,6 +174,8 @@ local function buildCompass(hud, t, T)
     if not (window and strip) then return nil end
     fill(root, window)
     local compass = { root = root, slot = slot, strip = strip, stripSlot = addTo(window, strip, 0, 0, false), marks = {}, markers = {}, hud = hud, t = t }
+    compass.placed, compass.rows, compass.round, compass.translation = {}, {}, 0, { X = 0, Y = 0 }
+    compass.toast = { at = -100, top = false, bottom = false }
     for angle = STRIP_FROM, STRIP_TO, TICK_STEP do
         local heading = angle % 45 == 0 and HEADINGS[(angle % 360) // 45 + 1]
         local block = heading and label(hud, t.text, T(heading)) or label(hud, t.text, "|", COLORS.tick, TICK_FONT_SHARE)
@@ -185,7 +194,7 @@ local function buildMap(hud, t)
     plateOf(hud, root)
     local area, rotor, pan = panel(hud, true), panel(hud), panel(hud)
     if not (area and rotor and pan) then return nil end
-    local map = { root = root, slot = slot, area = area, rotor = rotor, pan = pan, tiles = {}, dots = {}, hud = hud }
+    local map = { root = root, slot = slot, area = area, rotor = rotor, pan = pan, tiles = {}, dots = {}, hud = hud, round = 0, translation = { X = 0, Y = 0 } }
     map.areaSlot = addTo(root, area, 0, 0, false)
     map.rotorSlot = addTo(area, rotor, 0, 0, false)
     addTo(rotor, pan, 0, 0, false)
@@ -215,9 +224,26 @@ function View.forget()
     templateCache = {}
 end
 
+local function fontKey(block)
+    local font = UI.structValue(block, "Font", "font")
+    local object = font and try(function() return font.FontObject end)
+    return valid(object) and object:GetAddress() or 0, font and font.Size or 0
+end
+
+-- WHY: MiseryInterface restyles the game's text when its font setting changes, but labels copied from it keep
+-- the old font; the compass and map are rebuilt when their template's font changes.
+local function restyled(hud)
+    local now = os.clock()
+    if not (state.compass or state.map) or now - (state.styleAt or -100) < SCREEN_CHECK_SECONDS then return false end
+    state.styleAt = now
+    local t = templates(hud)
+    local object, size = fontKey(t and t.text)
+    return object ~= state.fontObject or size ~= state.fontSize
+end
+
 local function ensure(hud, wantCompass, wantMap, T)
     local address = hud:GetAddress()
-    if state.hud ~= address then
+    if state.hud ~= address or restyled(hud) then
         View.destroy()
         state.hud = address
     end
@@ -226,6 +252,7 @@ local function ensure(hud, wantCompass, wantMap, T)
     if not needCompass and not needMap then return end
     local t = templates(hud)
     if not t or not valid(t.canvas) then return end
+    if not (state.compass or state.map) then state.fontObject, state.fontSize = fontKey(t.text) end
     if needCompass then state.compass = buildCompass(hud, t, T) end
     if needMap then state.map = buildMap(hud, t) end
     if state.screen then state.screen.changed = true end
@@ -264,7 +291,7 @@ local function layoutCompass(compass, view)
     local height = compass.fontSize * COMPASS_HEIGHT_FONTS
     local margin = view.height * MARGIN_SHARE
     place(compass.slot, 0, margin, width, height)
-    compass.width, compass.height = width, height
+    compass.width, compass.height, compass.top = width, height, margin
     compass.perDegree = width * 0.92 / COMPASS_SPAN
     for _, entry in ipairs(compass.marks) do
         if entry.slot then place(entry.slot, (entry.angle - STRIP_FROM) * compass.perDegree, height / 2) end
@@ -294,32 +321,107 @@ local function markerLabel(compass, marker)
     return entry
 end
 
-local function labelWidth(compass, entry)
-    if entry.measure then
+-- WHY: sizes come from the label itself (other mods restyle text), measured every half second while shown, as a
+-- collapsed label measures zero and remeasuring it every other tick made garbage; else from its font size.
+local function labelSize(compass, entry)
+    if entry.measure and shown[entry.block] ~= false then
         entry.measure = entry.measure - 1
         if entry.measure <= 0 then
-            local size = try(function() return entry.block:GetDesiredSize() end)
-            if size and type(size.X) == "number" and size.X > 0 then entry.width, entry.measure = size.X, nil end
+            local size = call(entry.block, "GetDesiredSize")
+            local ok = size and type(size.X) == "number" and size.X > 0 and type(size.Y) == "number" and size.Y > 0
+            if not ok or size.Y ~= entry.height then entry.fontSize = fontSize(entry.block) or entry.fontSize end
+            if ok then entry.width, entry.height = size.X, size.Y end
+            entry.measure = ok and REMEASURE_TICKS or MEASURE_TICKS
         end
     end
-    return entry.width or #entry.text * compass.fontSize * TICK_FONT_SHARE * GLYPH_SHARE
+    local font = entry.fontSize or compass.fontSize * TICK_FONT_SHARE
+    return entry.width or #entry.text * font * GLYPH_SHARE, entry.height or font * LINE_FONTS, font
 end
 
-local function stack(compass, placed)
-    table.sort(placed, function(a, b) return a.x < b.x end)
-    local rows, gap = {}, compass.fontSize * TICK_FONT_SHARE * LABEL_GAP_FONTS
-    local lineHeight = compass.fontSize * TICK_FONT_SHARE * LINE_FONTS
-    for _, item in ipairs(placed) do
-        local width = labelWidth(compass, item.entry)
-        local left, row = item.x - width / 2, nil
-        for index = 1, #rows do
-            if left >= rows[index] + gap then row = index break end
+local function byStackX(a, b) return a.stackX < b.stackX end
+
+local function number(value) return type(value) == "number" and value == value end
+
+local function slotSpan(widget, canvas, viewHeight)
+    local canvasAddress = canvas:GetAddress()
+    for _ = 1, 8 do
+        local parent = call(widget, "GetParent")
+        if not valid(parent) then return nil end
+        if parent:GetAddress() == canvasAddress then break end
+        widget = parent
+    end
+    local slot = get(widget, "Slot")
+    if not valid(slot) then return nil end
+    local anchors, offsets = call(slot, "GetAnchors"), call(slot, "GetOffsets")
+    local alignment, desired = call(slot, "GetAlignment"), call(widget, "GetDesiredSize")
+    local low, high = anchors and anchors.Minimum, anchors and anchors.Maximum
+    if not (low and high and offsets and alignment and desired) then return nil end
+    if not (number(low.Y) and number(high.Y) and number(offsets.Top) and number(offsets.Bottom) and number(alignment.Y) and number(desired.Y)) then
+        return nil
+    end
+    if math.abs(high.Y - low.Y) > 0.0001 then return low.Y * viewHeight + offsets.Top, high.Y * viewHeight - offsets.Bottom end
+    local height = call(slot, "GetAutoSize") == true and desired.Y or offsets.Bottom
+    local top = low.Y * viewHeight + offsets.Top - alignment.Y * height
+    return top, top + height
+end
+
+-- WHY: the game's notification toasts can sit right under the compass; label rows a live toast would cover start
+-- below it, and hide when its place cannot be read, so they never draw over it at any UI scale.
+local function toastSpan(compass)
+    local toast = compass.toast
+    local now = os.clock()
+    if now - toast.at < TOAST_SECONDS then return toast.top, toast.bottom end
+    toast.at, toast.top, toast.bottom = now, false, false
+    local notes = get(compass.hud, "BP_NotificationPanel")
+    local grid = valid(notes) and get(notes, "VerticalGrid")
+    local count = valid(grid) and call(grid, "GetChildrenCount")
+    if type(count) ~= "number" or count <= 0 then return false, false end
+    local top, bottom
+    if state.screen and valid(compass.t.canvas) then top, bottom = slotSpan(notes, compass.t.canvas, state.screen.height) end
+    toast.top, toast.bottom = top or -math.huge, bottom or math.huge
+    return toast.top, toast.bottom
+end
+
+local function stack(compass, placed, count)
+    for index = #placed, count + 1, -1 do placed[index] = nil end
+    table.sort(placed, byStackX)
+    local lineHeight, gap = 0, 0
+    for index = 1, count do
+        local entry = placed[index]
+        local height, font
+        entry.stackWidth, height, font = labelSize(compass, entry)
+        lineHeight, gap = math.max(lineHeight, height), math.max(gap, font * LABEL_GAP_FONTS)
+    end
+    local rows, rowCount, top = compass.rows, 0, compass.height
+    local toastTop, toastBottom = false, false
+    if count > 0 then toastTop, toastBottom = toastSpan(compass) end
+    if toastBottom and toastTop < compass.top + top + math.min(count, LABEL_ROWS) * lineHeight and toastBottom > compass.top + top then
+        top = math.max(top, toastBottom - compass.top + gap)
+    end
+    compass.labelTop = top
+    for index = 1, count do
+        local entry = placed[index]
+        local x, width = entry.stackX, entry.stackWidth
+        local left, row = x - width / 2, nil
+        for rowIndex = 1, rowCount do
+            if left >= rows[rowIndex] + gap then row = rowIndex break end
         end
-        if not row then row = math.min(#rows + 1, LABEL_ROWS) end
-        rows[row] = math.max(rows[row] or -math.huge, item.x + width / 2)
-        moveTo(item.entry, item.x, compass.height + (row - 1) * lineHeight)
+        if not row and rowCount < LABEL_ROWS then
+            rowCount = rowCount + 1
+            row = rowCount
+        end
+        if top == math.huge then row = nil end
+        entry.row = row
+        show(entry.block, row ~= nil)
+        if row then
+            rows[row] = x + width / 2
+            moveTo(entry, x, top + (row - 1) * lineHeight)
+        end
     end
 end
+
+local function setTranslation(widget, value) widget:SetRenderTranslation(value) end
+local function setAngle(widget, angle) widget:SetRenderTransformAngle(angle) end
 
 function View.updateCompass(yaw, markers, north)
     local compass = state.compass
@@ -328,22 +430,25 @@ function View.updateCompass(yaw, markers, north)
     local offset = half - (((yaw - north) % 360) - STRIP_FROM) * compass.perDegree
     if not compass.offset or math.abs(compass.offset - offset) >= PIXEL_SLACK then
         compass.offset = offset
-        pcall(function() compass.strip:SetRenderTranslation({ X = offset, Y = 0 }) end)
+        compass.translation.X = offset
+        pcall(setTranslation, compass.strip, compass.translation)
     end
     local reach = half * 0.92
-    local used, placed, now = {}, {}, os.clock()
+    local placed, count, now = compass.placed, 0, os.clock()
+    local round = compass.round + 1
+    compass.round = round
     for _, marker in ipairs(markers) do
         local entry = marker.pin and markerLabel(compass, marker)
         if entry and entry.slot then
-            used[marker.key], entry.seen = true, now
+            entry.round, entry.seen = round, now
             if entry.text ~= marker.text then
                 entry.text = marker.text
                 UI.setText(entry.block, marker.text)
                 entry.measure = MEASURE_TICKS
+                entry.fontSize = fontSize(entry.block)
             end
             local diff = math.max(-COMPASS_SPAN / 2, math.min(COMPASS_SPAN / 2, wrap(marker.bearing - yaw)))
             local x = half + diff / (COMPASS_SPAN / 2) * reach
-            show(entry.block, true)
             if entry.tickSlot then
                 show(entry.tick, true)
                 entry.tickPosition = entry.tickPosition or {}
@@ -352,12 +457,13 @@ function View.updateCompass(yaw, markers, north)
                     pcall(setPosition, entry.tickSlot, entry.tickPosition)
                 end
             end
-            placed[#placed + 1] = { entry = entry, x = x }
+            count = count + 1
+            placed[count], entry.stackX = entry, x
         end
     end
-    stack(compass, placed)
+    stack(compass, placed, count)
     for key, entry in pairs(compass.markers) do
-        if not used[key] then
+        if entry.round ~= round then
             if now - entry.seen >= IDLE_SECONDS then
                 remove(entry.block)
                 remove(entry.tick)
@@ -468,21 +574,24 @@ function View.updateMap(here, yaw, rangeMeters, tiles, tileSize, markers, facing
     local panX, panY = (anchorY - here.Y) * scale, (here.X - anchorX) * scale
     if not map.panX or math.abs(map.panX - panX) >= PIXEL_SLACK or math.abs(map.panY - panY) >= PIXEL_SLACK then
         map.panX, map.panY = panX, panY
-        pcall(function() map.pan:SetRenderTranslation({ X = panX, Y = panY }) end)
+        map.translation.X, map.translation.Y = panX, panY
+        pcall(setTranslation, map.pan, map.translation)
     end
     if not map.angle or math.abs(wrap(map.angle + yaw)) >= ANGLE_SLACK then
         map.angle = -yaw
-        pcall(function() map.rotor:SetRenderTransformAngle(-yaw) end)
+        pcall(setAngle, map.rotor, -yaw)
     end
     local headingAngle = wrap(facing - yaw)
     if map.heading and (not map.headingAngle or math.abs(wrap(map.headingAngle - headingAngle)) >= ANGLE_SLACK) then
         map.headingAngle = headingAngle
-        pcall(function() map.heading:SetRenderTransformAngle(headingAngle) end)
+        pcall(setAngle, map.heading, headingAngle)
     end
     local radians = math.rad(yaw)
     local cosine, sine = math.cos(radians), math.sin(radians)
     local limit = map.area / 2 - map.dotSize / 2
-    local used, now = {}, os.clock()
+    local now = os.clock()
+    local round = map.round + 1
+    map.round = round
     for _, marker in ipairs(markers) do
         local dx, dy = marker.X - here.X, marker.Y - here.Y
         local forward, right = dx * cosine + dy * sine, -dx * sine + dy * cosine
@@ -490,14 +599,14 @@ function View.updateMap(here, yaw, rangeMeters, tiles, tileSize, markers, facing
         local edge = math.max(math.abs(x), math.abs(y))
         local entry = (marker.pin or edge <= limit) and mapDot(map, marker)
         if entry and entry.slot then
-            used[marker.key], entry.seen = true, now
+            entry.round, entry.seen = round, now
             if edge > limit then x, y = x * limit / edge, y * limit / edge end
             show(entry.image, true)
             moveTo(entry, map.size / 2 + x, map.size / 2 + y)
         end
     end
     for key, entry in pairs(map.dots) do
-        if not used[key] then
+        if entry.round ~= round then
             if now - entry.seen >= IDLE_SECONDS then
                 remove(entry.image)
                 map.dots[key] = nil
@@ -515,11 +624,15 @@ function View.debugCompass(holding)
     for _, entry in pairs(compass.markers) do
         if shown[entry.block] then
             labels = labels + 1
-            local row = entry.y and compass.height and math.floor((entry.y - compass.height) / (compass.fontSize * TICK_FONT_SHARE * LINE_FONTS) + 1.5) or 0
-            rows = math.max(rows, row)
+            rows = math.max(rows, entry.row or 0)
         end
     end
-    return { built = true, holding = holding, visible = shown[compass.root] == true, labels = labels, rows = rows }
+    local toast = compass.toast
+    return {
+        built = true, holding = holding, visible = shown[compass.root] == true, labels = labels, rows = rows,
+        top = compass.top, height = compass.height, labelTop = compass.labelTop ~= math.huge and compass.labelTop or -1,
+        toastTop = toast.top == -math.huge and -1 or toast.top or 0, toastBottom = toast.bottom == math.huge and -1 or toast.bottom or 0,
+    }
 end
 
 function View.step(hud, pawn, options, T)

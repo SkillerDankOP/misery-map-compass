@@ -1,5 +1,5 @@
-![](media/banner-7404153e29.png)
-![](media/badges-en-b8f2c4253d.png)
+![](media/banner-9e4631dc0b.png)
+![](media/badges-en-1ffb2fc3b5.png)
 
 A map you fill in as you explore, a mini-map and a compass bar, so you always know where home, loot and the way out are.
 
@@ -35,6 +35,10 @@ A map you fill in as you explore, a mini-map and a compass bar, so you always kn
 - [Placement Grid](https://steamcommunity.com/sharedfiles/filedetails/?id=3847015938)
 - [Survival Info: Base Board, Alerts, Crops, Fuel](https://steamcommunity.com/sharedfiles/filedetails/?id=3847287835)
 - [Chronicle: Run Journal and Survival Stats](https://steamcommunity.com/sharedfiles/filedetails/?id=3847981590)
+- [Dev Tools: Inspector, Lua Console and Teleport for Modders](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765158)
+- [Quick Use Wheel: Food, Drinks and Meds on a Key](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765178)
+- [Survival Tuning: Needs Drain, Stack Size and Weapon Sway Sliders](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765196)
+- [Zone Director: Distress Signals, Hunting Packs, Storm Fronts and Guarded Stashes](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765212)
 
 ## Source and issues
 [github.com/SkillerDankOP/misery-map-compass](https://github.com/SkillerDankOP/misery-map-compass)

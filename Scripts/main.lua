@@ -2,10 +2,12 @@ local View = require("view")
 local Tiles = require("tiles")
 local BigMap = require("bigmap")
 local Scan = require("scan")
+local Safe = require("safe")
 
 local TAG = "[MiseryMap] "
 local function log(message) print(TAG .. message .. "\n") end
-local valid, try = Hub.ui.valid, Hub.ui.try
+local valid, try = Safe.valid, Hub.ui.try
+local call, get = Safe.call, Safe.get
 
 local T = Hub.translate({
     ru = {
@@ -48,6 +50,7 @@ local T = Hub.translate({
         ["Anomaly"] = "Аномалия",
         ["Radiation"] = "Радиация",
         ["Waypoint"] = "Метка",
+        ["Waypoint %d"] = "Метка %d",
         ["Trader or place"] = "Торговец или место",
         ["Not opened yet"] = "Ещё не открыт",
         ["Still has items"] = "Есть вещи",
@@ -113,12 +116,14 @@ local state = { player = nil, marks = nil, slot = nil, slotAt = -100, places = {
 
 local playerInventory = Hub.player
 
-local function cached(name, read)
+local readAt = {}
+
+local function cached(name, read, argument)
     local now = os.clock()
     local value = state[name]
-    if valid(value) and now - (state[name .. "At"] or -100) < OBJECT_SECONDS then return value end
-    value = read()
-    state[name], state[name .. "At"] = valid(value) and value or nil, now
+    if valid(value) and now - (readAt[name] or -100) < OBJECT_SECONDS then return value end
+    value = read(argument)
+    state[name], readAt[name] = valid(value) and value or nil, now
     return state[name]
 end
 
@@ -128,11 +133,9 @@ local function northBearing(pawn, here)
     local now = os.clock()
     if state.northAt and now - state.northAt < NORTH_CHECK_SECONDS then return state.north end
     state.northAt = now
-    local point = try(function()
-        local location = pawn.NorthLocation
-        return { X = tonumber(location.X), Y = tonumber(location.Y) }
-    end)
-    local x, y = point and point.X, point and point.Y
+    local location = get(pawn, "NorthLocation")
+    local rawX, rawY = location and get(location, "X"), location and get(location, "Y")
+    local x, y = rawX ~= nil and rawY ~= nil and tonumber(rawX) or nil, rawX ~= nil and rawY ~= nil and tonumber(rawY) or nil
     local dx, dy = x and x - here.X, y and y - here.Y
     if not (dx and dy) or (x == 0 and y == 0) or dx * dx + dy * dy < 1 then
         state.north = View.NORTH_YAW
@@ -142,15 +145,17 @@ local function northBearing(pawn, here)
     return state.north
 end
 
+local function readArmsAnim(pawn)
+    local arms = get(pawn, "FirstPersonArms")
+    return valid(arms) and call(arms, "GetAnimInstance") or nil
+end
+
 local function holdingCompass(pawn)
     local now = os.clock()
     if state.holdAt and now - state.holdAt < HOLD_CHECK_SECONDS then return state.holding end
     state.holdAt = now
-    local anim = cached("armsAnim", function()
-        local arms = try(function() return pawn.FirstPersonArms end)
-        return valid(arms) and try(function() return arms:GetAnimInstance() end) or nil
-    end)
-    local montage = valid(anim) and try(function() return anim:GetCurrentActiveMontage() end)
+    local anim = cached("armsAnim", readArmsAnim, pawn)
+    local montage = valid(anim) and call(anim, "GetCurrentActiveMontage")
     if not valid(montage) then
         state.holding = false
         return false
@@ -164,11 +169,13 @@ local function holdingCompass(pawn)
     return state.holding
 end
 
+local function readPawn()
+    local player = playerInventory()
+    return player and get(player, "SGKCharacter")
+end
+
 local function playerPawn()
-    return cached("pawnObject", function()
-        local player = playerInventory()
-        return player and try(function() return player.SGKCharacter end)
-    end)
+    return cached("pawnObject", readPawn)
 end
 
 local function saveSlot()
@@ -333,11 +340,23 @@ local LOOT_COLORS = {
 local EXIT_REACH, OUTDOOR_HEIGHT, INDOOR_HEIGHT, TICK_SECONDS = 80000, 1000, 400, 1 / 120
 local MINIMAP_MARGIN = 0.025
 
+local markerPool, markerRound = {}, 0
+
 local function markers(here)
     local list = {}
+    markerRound = markerRound + 1
     local function add(key, kind, spot, name, color, minor)
         local dx, dy = spot.X - here.X, spot.Y - here.Y
-        local marker = { key = key, kind = kind, X = spot.X, Y = spot.Y, Z = spot.Z, color = color, name = name, pin = not minor, small = minor == "small", label = name ~= nil }
+        local marker = markerPool[key]
+        if not marker then
+            marker = {}
+            markerPool[key] = marker
+        elseif marker.round == markerRound then
+            marker = {}
+        end
+        marker.key, marker.kind, marker.X, marker.Y, marker.Z, marker.color, marker.name = key, kind, spot.X, spot.Y, spot.Z, color, name
+        marker.pin, marker.small, marker.label, marker.bearing, marker.text = not minor, minor == "small", name ~= nil, nil, nil
+        marker.round = markerRound
         if marker.pin then
             local meters = math.floor(math.sqrt(dx * dx + dy * dy + (spot.Z - here.Z) ^ 2) / 100 + 0.5)
             marker.bearing, marker.text = math.deg(math.atan(dy, dx)), string.format(T("%s %dm"), name, meters)
@@ -350,7 +369,7 @@ local function markers(here)
     local base = findBase()
     if base then add("base", "base", base, T("Base")) end
     local marks = loadMarks()
-    for index, spot in ipairs(marks.marks) do add("mark" .. index, "mark", spot, tostring(index)) end
+    for index, spot in ipairs(marks.marks) do add("mark" .. index, "mark", spot, T("Waypoint %d", index)) end
     if settings.death_marker and marks.death then add("death", "death", marks.death, T("Death")) end
     local groups = {
         loot = settings.loot_markers, places = settings.place_markers, exits = settings.exit_markers,
@@ -383,6 +402,9 @@ local function markers(here)
         end
     end)
     if exit then add("exit", "exit", exit, T(exit.name)) end
+    for key, marker in pairs(markerPool) do
+        if marker.round ~= markerRound then markerPool[key] = nil end
+    end
     return list
 end
 
@@ -466,34 +488,39 @@ local function forgetWorld(live)
     state.slot, state.marks, state.slotAt, state.player, state.list = nil, nil, -100, nil, {}
 end
 
+local stepOptions = {}
+
+local function readHud(player) return get(player, "PlayerHUD") end
+local function readController(pawn) return call(pawn, "GetController") end
+
 local function tick()
     local player = playerInventory()
-    local hud = player and cached("hudObject", function() return try(function() return player.PlayerHUD end) end)
+    local hud = player and cached("hudObject", readHud, player)
     local pawn = playerPawn()
     if not valid(hud) or not pawn then
         if state.world then
-            state.world = nil
+            state.world, state.worldHud, state.worldPawn = nil, nil, nil
             forgetWorld(valid(hud))
         end
         return
     end
-    local world = hud:GetAddress() .. ":" .. pawn:GetAddress()
-    if state.world ~= world then
+    local hudAddress, pawnAddress = hud:GetAddress(), pawn:GetAddress()
+    if not state.world or state.worldHud ~= hudAddress or state.worldPawn ~= pawnAddress then
         if state.world then forgetWorld(true) end
-        state.world = world
+        state.world, state.worldHud, state.worldPawn = true, hudAddress, pawnAddress
     end
     if not valid(state.gameplay) then state.gameplay = StaticFindObject("/Script/Engine.Default__GameplayStatics") end
     local gameplay = state.gameplay
     state.ticks = (state.ticks or 0) + 1
     if state.ticks % MENU_TICKS == 1 or state.menuOpen == nil or BigMap.isOpen() or state.toggleMap then
-        local paused = valid(gameplay) and try(function() return gameplay:IsGamePaused(pawn) end) == true
-        state.inventoryOpen = try(function() return player.InventoryOpen end) == true
+        local paused = valid(gameplay) and call(gameplay, "IsGamePaused", pawn) == true
+        state.inventoryOpen = get(player, "InventoryOpen") == true
         state.menuOpen = paused or state.inventoryOpen
     end
     local menuOpen = state.menuOpen
-    local here = try(function() return pawn:K2_GetActorLocation() end)
-    local controller = cached("controllerObject", function() return try(function() return pawn:GetController() end) end)
-    local rotation = valid(controller) and try(function() return controller:GetControlRotation() end)
+    local here = call(pawn, "K2_GetActorLocation")
+    local controller = cached("controllerObject", readController, pawn)
+    local rotation = valid(controller) and get(controller, "ControlRotation")
     if not here or not rotation then
         if BigMap.isOpen() then log("large map closed: no player position or view") end
         BigMap.close()
@@ -503,10 +530,9 @@ local function tick()
     local open = BigMap.isOpen()
     shareScreen(open, settings.minimap and not menuOpen and not open)
     local compassShown = settings.compass and (not settings.compass_held or holdingCompass(pawn))
-    local options = {
-        compass = settings.compass, compassShown = compassShown, minimap = settings.minimap, mapSize = settings.map_size,
-        hidden = menuOpen or open, resized = state.resized,
-    }
+    local options = stepOptions
+    options.compass, options.compassShown, options.minimap, options.mapSize = settings.compass, compassShown, settings.minimap, settings.map_size
+    options.hidden, options.resized = menuOpen or open, state.resized
     state.resized = false
     local showing = View.step(hud, pawn, options, T)
     if not showing and not open then

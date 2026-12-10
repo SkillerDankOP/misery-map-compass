@@ -1,7 +1,8 @@
 local Scan = {}
 
 local UI = Hub.ui
-local valid, try = UI.valid, UI.try
+local Safe = require("safe")
+local valid, try, call, get = Safe.valid, UI.try, Safe.call, Safe.get
 
 local SCAN_SECONDS, OPEN_SECONDS, RESOLVE_PER_FRAME, CREATURES_PER_FRAME = 5, 0.3, 12, 4
 local SCAN_PER_FRAME, BODIES_PER_FRAME, BODY_TICKS = 40, 2, 10
@@ -79,10 +80,10 @@ end
 local function moved(found, object, kind)
     local actor = object
     if kind == "inventory" then
-        actor = try(function() return object:GetOwner() end)
+        actor = valid(found.owner) and found.owner or call(object, "GetOwner")
         if not valid(actor) then return false end
     end
-    local spot = try(function() return actor:K2_GetActorLocation() end)
+    local spot = call(actor, "K2_GetActorLocation")
     return spot ~= nil and keyOf(spot) ~= found.key
 end
 
@@ -99,9 +100,9 @@ local function enqueue(object, kind)
 end
 
 local function dead(character)
-    local component = try(function() return character.BP_AIComponent end)
+    local component = get(character, "BP_AIComponent")
     if not valid(component) then return nil end
-    return try(function() return component.Dead end) == true
+    return get(component, "Dead") == true
 end
 
 local function storageClass()
@@ -156,7 +157,7 @@ local function resolve(entry)
 end
 
 function Scan.detected(found)
-    return valid(found.object) and try(function() return found.object.Visible end) == true
+    return valid(found.object) and get(found.object, "Visible") == true
 end
 
 local SOURCES = { "BP_MasterInventory_C" }
@@ -221,7 +222,7 @@ local function checkBodies()
         local found = bodies[state.bodyIndex]
         found.dead = valid(found.owner) and dead(found.owner) == true
         if found.dead then
-            local spot = try(function() return found.owner:K2_GetActorLocation() end)
+            local spot = call(found.owner, "K2_GetActorLocation")
             if spot then found.X, found.Y, found.Z = spot.X, spot.Y, spot.Z end
         end
     end
@@ -250,7 +251,7 @@ local function trackCreatures(here)
         local character = list[index]
         if valid(character) then
             local address = character:GetAddress()
-            local spot = try(function() return character:K2_GetActorLocation() end)
+            local spot = call(character, "K2_GetActorLocation")
             local close = spot and (spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 <= CREATURE_REACH * CREATURE_REACH
             if close and not dead(character) then
                 local name = className(character)
@@ -258,8 +259,8 @@ local function trackCreatures(here)
                 for _, word in ipairs(ANIMALS) do
                     if name:find(word, 1, true) then animal = true end
                 end
-                local component = try(function() return character.BP_AIComponent end)
-                local fighting = valid(component) and try(function() return component.Combat end) == true
+                local component = get(character, "BP_AIComponent")
+                local fighting = valid(component) and get(component, "Combat") == true
                 state.creatures[address] = { X = spot.X, Y = spot.Y, Z = spot.Z, kind = fighting and "hostile" or (animal and "animal" or "person") }
             else
                 state.creatures[address] = nil

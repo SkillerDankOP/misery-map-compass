@@ -1,7 +1,8 @@
 local Tiles = {}
 
 local UI = Hub.ui
-local valid, try = UI.valid, UI.try
+local Safe = require("safe")
+local valid, try, call, get = Safe.valid, UI.try, Safe.call, Safe.get
 
 local TILE, TARGET_SIZE, CELLS, TARGET_FORMAT = 20000, 1024, 32, 3
 local ORTHOGRAPHIC, BASE_COLOR, LOD_FACTOR, ADDITIVE = 1, 7, 3, 3
@@ -12,6 +13,7 @@ local REVEAL_RADIUS, NEAR_REVEAL = 3500, 400
 local EYE_HEIGHT, SIGHT_RISE, SIGHT_PER_FRAME, BLOCK_RESET = 60, 0.08, 3, 300
 local FILL_SECONDS, REFRESH_SECONDS, REGION = 0.1, 180, 5000
 local CAPTURE_SECONDS, REVEAL_SECONDS, MODE_SECONDS, SAVE_SECONDS, TILE_LIMIT = 0.3, 0.25, 0.2, 10, 24
+local PLACEHOLDER_MATERIAL, PLACEHOLDERS_PER_FRAME = "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", 40
 local FOG = { R = 0.035, G = 0.035, B = 0.03, A = 1 }
 local BRIGHT = { R = 1.35, G = 1.35, B = 1.35, A = 1 }
 local NO_COLOR = { R = 0, G = 0, B = 0, A = 0 }
@@ -30,7 +32,7 @@ local state = {
     tiles = {}, count = 0, hud = nil, pawn = nil, revealed = {}, slot = nil,
     mode = nil, pending = nil, pendingCount = 0, band = nil, ceiling = nil,
     captureAt = -100, revealAt = -100, modeAt = -100, saveAt = -100, dirty = false, wholeArea = false, used = 0,
-    candidates = {}, blocked = {}, blockedFrom = nil,
+    candidates = {}, blocked = {}, blockedFrom = nil, placeholders = {}, placeholderJob = nil,
 }
 
 local function library(name)
@@ -92,7 +94,8 @@ function Tiles.reset()
     for _, tile in pairs(state.tiles) do release(tile) end
     state.tiles, state.count, state.pawn, state.hud = {}, 0, nil, nil
     state.candidates, state.blocked, state.blockedFrom, state.sigsChecked = {}, {}, nil, false
-    state.mode, state.pending, state.pendingCount, state.band = nil, nil, 0, nil
+    state.mode, state.pending, state.pendingCount, state.band, state.shelter = nil, nil, 0, nil, nil
+    state.placeholders, state.placeholderJob = {}, nil
 end
 
 local function newTarget(world, clear)
@@ -122,23 +125,82 @@ local function component(pawn, target, configure)
         destroy(capture)
         return nil
     end
-    if configure then pcall(function() capture:HideActorComponents(pawn, true) end) end
+    if configure then
+        pcall(function() capture:HideActorComponents(pawn, true) end)
+        for _, actor in ipairs(state.placeholders) do
+            if valid(actor) then pcall(function() capture:HideActorComponents(actor, false) end) end
+        end
+    end
     return capture
 end
 
-local function foliage(hit)
-    local struck = try(function() return hit.Component:Get() end)
-    local owner = valid(struck) and try(function() return struck:GetOwner() end)
-    return valid(owner) and UI.className(owner) == "InstancedFoliageActor"
+-- WHY: the level keeps visible blockout boxes in the engine's white BasicShapeMaterial beside the playable ground,
+-- and BaseColor captures drew them as white blocks; captures wait until they are found and hidden.
+local function findPlaceholders()
+    local job = state.placeholderJob
+    if job == true then return true end
+    if not job then
+        local material = StaticFindObject(PLACEHOLDER_MATERIAL)
+        state.placeholderJob = { objects = FindAllOf("StaticMeshActor") or {}, index = 1, material = valid(material) and material:GetAddress() or nil }
+        return false
+    end
+    for _ = 1, PLACEHOLDERS_PER_FRAME do
+        local actor = job.material and job.objects[job.index]
+        if not actor then
+            state.placeholderJob = true
+            return true
+        end
+        job.index = job.index + 1
+        local shown = valid(actor) and get(actor, "bHidden") == false
+        local mesh = shown and get(actor, "StaticMeshComponent")
+        local material = valid(mesh) and call(mesh, "GetMaterial", 0)
+        if valid(material) and material:GetAddress() == job.material then
+            state.placeholders[#state.placeholders + 1] = actor
+            for _, tile in pairs(state.tiles) do
+                local capture = tile.capture
+                if valid(capture) then pcall(function() capture:HideActorComponents(actor, false) end) end
+            end
+        end
+    end
+    return false
 end
+
+local foliageClasses = {}
+
+local function foliage(hit)
+    local handle = get(hit, "Component")
+    local struck = handle ~= nil and call(handle, "Get")
+    local owner = valid(struck) and call(struck, "GetOwner")
+    local class = valid(owner) and call(owner, "GetClass")
+    if not valid(class) then return false end
+    local address = class:GetAddress()
+    local known = foliageClasses[address]
+    if known == nil then
+        known = UI.className(owner) == "InstancedFoliageActor"
+        foliageClasses[address] = known
+    end
+    return known
+end
+
+local NO_IGNORED = {}
+-- WHY: five ceiling traces every 0.2 s were the largest garbage source left (each fills a hit table of ~2.5 KB);
+-- a player standing still under static geometry gets the same answer, so it is reused for a second.
+local SHELTER_SECONDS, STILL_DISTANCE = 1, 1
+local ceilingEnd, probeSpot = { X = 0, Y = 0, Z = 0 }, { X = 0, Y = 0, Z = 0 }
+local PROBES = { { 0, 0 }, { PROBE_OFFSET, 0 }, { -PROBE_OFFSET, 0 }, { 0, PROBE_OFFSET }, { 0, -PROBE_OFFSET } }
+
+local function traceUp(kismet, pawn, spot, hit)
+    kismet:LineTraceSingle(pawn, spot, ceilingEnd, TRACE_CHANNEL, false, NO_IGNORED, 0, hit, true, NO_COLOR, NO_COLOR, 0)
+end
+
+local ceilingHit = {}
 
 local function ceiling(pawn, spot)
     local kismet = library("KismetSystemLibrary")
     if not kismet then return nil end
-    local hit = {}
-    local ok = pcall(function()
-        kismet:LineTraceSingle(pawn, spot, { X = spot.X, Y = spot.Y, Z = spot.Z + CEILING_REACH }, TRACE_CHANNEL, false, {}, 0, hit, true, NO_COLOR, NO_COLOR, 0)
-    end)
+    local hit = ceilingHit
+    ceilingEnd.X, ceilingEnd.Y, ceilingEnd.Z = spot.X, spot.Y, spot.Z + CEILING_REACH
+    local ok = pcall(traceUp, kismet, pawn, spot, hit)
     if not ok or not hit.bBlockingHit or foliage(hit) then return "sky" end
     if type(hit.Distance) == "number" and hit.Distance > CEILING_MIN then return hit.Distance end
     return "inside"
@@ -146,8 +208,9 @@ end
 
 local function sheltered(pawn, here)
     local lowest, sky = nil, 0
-    for _, offset in ipairs({ { 0, 0 }, { PROBE_OFFSET, 0 }, { -PROBE_OFFSET, 0 }, { 0, PROBE_OFFSET }, { 0, -PROBE_OFFSET } }) do
-        local result = ceiling(pawn, { X = here.X + offset[1], Y = here.Y + offset[2], Z = here.Z })
+    for _, offset in ipairs(PROBES) do
+        probeSpot.X, probeSpot.Y, probeSpot.Z = here.X + offset[1], here.Y + offset[2], here.Z
+        local result = ceiling(pawn, probeSpot)
         if result == "sky" then
             sky = sky + 1
         elseif type(result) == "number" then
@@ -161,7 +224,15 @@ end
 local function updateMode(pawn, here, now)
     if now - state.modeAt < MODE_SECONDS and state.mode then return end
     state.modeAt = now
-    local roof = sheltered(pawn, here)
+    local shelter = state.shelter
+    local still = shelter and now - shelter.at < SHELTER_SECONDS and math.abs(here.X - shelter.X) < STILL_DISTANCE
+        and math.abs(here.Y - shelter.Y) < STILL_DISTANCE and math.abs(here.Z - shelter.Z) < STILL_DISTANCE
+    if not still then
+        shelter = shelter or {}
+        shelter.roof, shelter.at, shelter.X, shelter.Y, shelter.Z = sheltered(pawn, here), now, here.X, here.Y, here.Z
+        state.shelter = shelter
+    end
+    local roof = shelter.roof
     local wanted = roof and "in" or "out"
     if wanted ~= state.mode then
         if state.pending == wanted then state.pendingCount = state.pendingCount + 1 else state.pending, state.pendingCount = wanted, 1 end
@@ -319,16 +390,21 @@ local function reveal(tile, here, radius, candidates)
     if #near > 0 then markRevealed(tile, near) end
 end
 
+local sightEye, sightTarget, sightIgnored = { X = 0, Y = 0, Z = 0 }, { X = 0, Y = 0, Z = 0 }, {}
+
+local function traceSight(kismet, pawn, hit)
+    kismet:LineTraceSingle(pawn, sightEye, sightTarget, TRACE_CHANNEL, false, sightIgnored, 0, hit, true, NO_COLOR, NO_COLOR, 0)
+end
+
 local function inSight(pawn, here, cell)
     local kismet = library("KismetSystemLibrary")
     if not kismet then return true end
     local distance = math.sqrt(cell.distance)
-    local eye = { X = here.X, Y = here.Y, Z = here.Z + EYE_HEIGHT }
-    local target = { X = cell.X, Y = cell.Y, Z = here.Z + EYE_HEIGHT + distance * SIGHT_RISE }
+    sightEye.X, sightEye.Y, sightEye.Z = here.X, here.Y, here.Z + EYE_HEIGHT
+    sightTarget.X, sightTarget.Y, sightTarget.Z = cell.X, cell.Y, here.Z + EYE_HEIGHT + distance * SIGHT_RISE
+    sightIgnored[1] = pawn
     local hit = {}
-    local ok = pcall(function()
-        kismet:LineTraceSingle(pawn, eye, target, TRACE_CHANNEL, false, { pawn }, 0, hit, true, NO_COLOR, NO_COLOR, 0)
-    end)
+    local ok = pcall(traceSight, kismet, pawn, hit)
     if not ok or not hit.bBlockingHit or foliage(hit) then return true end
     return type(hit.Distance) == "number" and hit.Distance >= distance - TILE / CELLS * 0.7
 end
@@ -395,7 +471,7 @@ function Tiles.update(hud, pawn, here, reach, slot, now)
         state.candidates = candidates
     end
     checkSight(pawn, here)
-    if now - state.captureAt >= CAPTURE_SECONDS then
+    if findPlaceholders() and now - state.captureAt >= CAPTURE_SECONDS then
         local best, bestDistance
         for tx = math.floor((here.X - reach) / TILE), math.floor((here.X + reach) / TILE) do
             for ty = math.floor((here.Y - reach) / TILE), math.floor((here.Y + reach) / TILE) do
@@ -422,7 +498,7 @@ function Tiles.update(hud, pawn, here, reach, slot, now)
 end
 
 function Tiles.fill(pawn, here, center, reach, now)
-    if now - state.captureAt < FILL_SECONDS then return end
+    if state.placeholderJob ~= true or now - state.captureAt < FILL_SECONDS then return end
     local floor = Tiles.floor()
     local best, bestDistance
     for key in pairs(state.revealed) do
@@ -524,8 +600,11 @@ function Tiles.debug()
         mode = state.mode, floor = Tiles.floor(), band = state.band, ceiling = state.ceiling, wholeArea = state.wholeArea,
         tiles = tiles, revealed = revealed, totals = totals, candidates = #state.candidates,
         generationChecked = state.sigsChecked, generationResets = state.generationResets, blocked = blocked, slot = state.slot,
+        placeholders = #state.placeholders, placeholdersScanned = state.placeholderJob == true,
     }
 end
+
+local BAND_OFFSETS = { 0, -1, 1 }
 
 function Tiles.revealedAt(spot)
     if state.wholeArea then return true end
@@ -533,16 +612,21 @@ function Tiles.revealedAt(spot)
     local size = TILE / CELLS
     local index = math.floor(((tx + 1) * TILE - spot.X) / size) * CELLS + math.floor((spot.Y - ty * TILE) / size)
     local band = math.floor(spot.Z / FLOOR_BAND + 0.5)
-    for _, floor in ipairs({ "out", "f" .. band, "f" .. (band - 1), "f" .. (band + 1) }) do
-        local set = state.revealed[keyOf(tx, ty, floor)]
+    local set = state.revealed[keyOf(tx, ty, "out")]
+    if set and set[index] then return true end
+    for _, offset in ipairs(BAND_OFFSETS) do
+        set = state.revealed[keyOf(tx, ty, "f" .. (band + offset))]
         if set and set[index] then return true end
     end
     return false
 end
 
+local visibleList = {}
+
 function Tiles.visible(here, reach)
     local floor = Tiles.floor()
-    local list = {}
+    local list = visibleList
+    for index = #list, 1, -1 do list[index] = nil end
     for tx = math.floor((here.X - reach) / TILE), math.floor((here.X + reach) / TILE) do
         for ty = math.floor((here.Y - reach) / TILE), math.floor((here.Y + reach) / TILE) do
             local tile = state.tiles[keyOf(tx, ty, floor)]

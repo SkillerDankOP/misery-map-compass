@@ -1,13 +1,20 @@
 local BigMap = {}
 
 local UI = Hub.ui
-local valid, try = UI.valid, UI.try
+local Safe = require("safe")
+local valid, try = Safe.valid, UI.try
+
+local function fontSize(block)
+    local font = Safe.get(block, "Font")
+    return font ~= nil and Safe.get(font, "Size") or nil
+end
 
 local VISIBLE, COLLAPSED, SELF_ONLY, PASS_THROUGH, CLIP_TO_BOUNDS = 0, 1, 4, 3, 1
 local FRAME_SHARE, INSET_SHARE, DOT_SHARE, ARROW_SHARE = 0.86, 0.025, 0.018, 0.035
 local MIN_METERS, MAX_METERS, START_METERS, ZOOM_STEP, WHEEL_UNIT = 40, 1600, 240, 1.25, 50
 local DRAG_PIXELS, PICK_PIXELS, PIXEL_SLACK = 5, 14, 0.25
 local SMALL_METERS, SMALL_SHARE, IDLE_SECONDS = 500, 0.6, 10
+local MEASURE_TICKS, REMEASURE_TICKS, FALLBACK_FONT, GLYPH_SHARE, LINE_FONTS = 2, 30, 11, 0.9, 1.6
 local LEGEND_ROW_SHARE, LEGEND_WIDTH_SHARE = 0.04, 0.3
 local BACKDROP = { R = 0, G = 0, B = 0, A = 0.72 }
 local GROUND = { R = 0.035, G = 0.035, B = 0.03, A = 1 }
@@ -283,6 +290,64 @@ local function remove(widget)
     if valid(widget) then pcall(function() widget:RemoveFromParent() end) end
 end
 
+local function showLabel(entry, visible)
+    if entry.labelShown == visible then return end
+    entry.labelShown = visible
+    setShown(entry.label, visible)
+end
+
+local function measureLabel(entry)
+    if not entry.measure then return false end
+    entry.measure = entry.measure - 1
+    if entry.measure > 0 then return false end
+    local size = Safe.call(entry.label, "GetDesiredSize")
+    local ok = size and type(size.X) == "number" and size.X > 0 and type(size.Y) == "number" and size.Y > 0
+    if not ok or size.Y ~= entry.height then entry.fontSize = fontSize(entry.label) or entry.fontSize end
+    entry.measure = ok and REMEASURE_TICKS or MEASURE_TICKS
+    if not ok or (size.X == entry.width and size.Y == entry.height) then return false end
+    entry.width, entry.height = size.X, size.Y
+    return true
+end
+
+local function labelBox(entry)
+    local font = entry.fontSize or FALLBACK_FONT
+    return entry.width or #(entry.text or "") * font * GLYPH_SHARE, entry.height or font * LINE_FONTS
+end
+
+-- WHY: labels sit right of their dots and markers cluster at bases, so a label that would cover an earlier one
+-- in the marker order is hidden and its dot stays; sizes are measured again because other mods restyle text.
+local function layoutLabels(built, markers)
+    for _, entry in pairs(built.dots) do
+        if entry.label and measureLabel(entry) then built.labelsDirty = true end
+    end
+    if not built.labelsDirty then return end
+    built.labelsDirty = false
+    local placed, done = {}, {}
+    for _, marker in ipairs(markers) do
+        local entry = built.dots[marker.key]
+        if entry and entry.label and entry.inside and not done[marker.key] then
+            done[marker.key] = true
+            local width, height = labelBox(entry)
+            local left, top = entry.x + built.dotSize, entry.y - height / 2
+            local free = true
+            for _, box in ipairs(placed) do
+                if left < box[3] and box[1] < left + width and top < box[4] and box[2] < top + height then
+                    free = false
+                    break
+                end
+            end
+            showLabel(entry, free)
+            if free then
+                placed[#placed + 1] = { left, top, left + width, top + height }
+                if entry.labelSlot then place(entry.labelSlot, left, entry.y) end
+            end
+        end
+    end
+    for key, entry in pairs(built.dots) do
+        if entry.label and not done[key] then showLabel(entry, false) end
+    end
+end
+
 local function draw(built, tiles, tileSize, markers, colorOf, here, facing)
     local scale = built.area_px / (built.meters * 100)
     local keys = {}
@@ -325,14 +390,15 @@ local function draw(built, tiles, tileSize, markers, colorOf, here, facing)
             if moved then
                 entry.x, entry.y, entry.inside = x, y, inside
                 setShown(entry.dot, inside)
-                setShown(entry.label, inside)
                 local size = built.dotSize * (marker.small and SMALL_SHARE or 1)
                 if inside and entry.dotSlot then place(entry.dotSlot, x, y, size, size) end
-                if inside and entry.labelSlot then place(entry.labelSlot, x + built.dotSize, y) end
+                if entry.label then built.labelsDirty = true end
             end
             if inside and entry.label and entry.text ~= marker.name then
                 entry.text = marker.name
                 UI.setText(entry.label, marker.name)
+                entry.measure, entry.fontSize = MEASURE_TICKS, fontSize(entry.label)
+                built.labelsDirty = true
             end
         end
     end
@@ -344,9 +410,10 @@ local function draw(built, tiles, tileSize, markers, colorOf, here, facing)
         elseif not used[key] and entry.inside ~= false then
             entry.inside = false
             setShown(entry.dot, false)
-            setShown(entry.label, false)
+            if entry.label then built.labelsDirty = true end
         end
     end
+    layoutLabels(built, markers)
     if built.arrowSlot and built.headingSlot then
         local x, y = toArea(built, here.X, here.Y)
         local inside = x >= 0 and y >= 0 and x <= built.area_px and y <= built.area_px
