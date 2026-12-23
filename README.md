@@ -1,5 +1,5 @@
-![](media/banner-9e4631dc0b.png)
-![](media/badges-en-1ffb2fc3b5.png)
+![](media/banner-b2e8fd4710.png)
+![](media/badges-en-4a759f35d0.png)
 
 A map you fill in as you explore, a mini-map and a compass bar, so you always know where home, loot and the way out are.
 
@@ -39,6 +39,7 @@ A map you fill in as you explore, a mini-map and a compass bar, so you always kn
 - [Quick Use Wheel: Food, Drinks and Meds on a Key](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765178)
 - [Survival Tuning: Needs Drain, Stack Size and Weapon Sway Sliders](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765196)
 - [Zone Director: Distress Signals, Hunting Packs, Storm Fronts and Guarded Stashes](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765212)
+- [Ambience: Horror Sounds for Night, Storms, Bunkers and Emissions](https://steamcommunity.com/sharedfiles/filedetails/?id=3861469394)
 
 ## Source and issues
 [github.com/SkillerDankOP/misery-map-compass](https://github.com/SkillerDankOP/misery-map-compass)

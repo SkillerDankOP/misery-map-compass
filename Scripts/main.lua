@@ -112,7 +112,7 @@ local settings = Hub.settings({
 local MARK_LIMIT, BASE_SPREAD, PLACES_SECONDS, SLOT_SECONDS, MARKER_SECONDS, REACH_SHARE = 9, 4000, 5, 5, 0.25, 0.75
 local MENU_TICKS, OBJECT_SECONDS = 5, 0.5
 
-local state = { player = nil, marks = nil, slot = nil, slotAt = -100, places = {}, placesAt = -100, base = nil, markersAt = -100, list = {}, resized = true }
+local state = { player = nil, marks = nil, slot = nil, slotAt = -100, places = {}, placesAt = -100, base = nil, markersAt = -100, list = {}, resized = true, drawn = { left = 0 } }
 
 local playerInventory = Hub.player
 
@@ -338,7 +338,7 @@ local LOOT_COLORS = {
     empty = { R = 0.5, G = 0.5, B = 0.5, A = 0.6 },
 }
 local EXIT_REACH, OUTDOOR_HEIGHT, INDOOR_HEIGHT, TICK_SECONDS = 80000, 1000, 400, 1 / 120
-local MINIMAP_MARGIN = 0.025
+local MINIMAP_MARGIN, SETTLE_DRAWS = 0.025, 3
 
 local markerPool, markerRound = {}, 0
 
@@ -559,6 +559,12 @@ local function tick()
         BigMap.step(pawn, here, facing, Tiles.visible(center, wide), Tiles.SIZE, state.list, View.colorOf, clickMap, legendOf(state.list))
         return
     end
+    local drawn = state.drawn
+    local still = drawn.X == here.X and drawn.Y == here.Y and drawn.Z == here.Z and drawn.facing == facing and drawn.list == state.list
+        and drawn.compass == compassShown and not options.resized
+    drawn.left = still and drawn.left - 1 or SETTLE_DRAWS
+    if drawn.left <= 0 then return end
+    drawn.X, drawn.Y, drawn.Z, drawn.facing, drawn.list, drawn.compass = here.X, here.Y, here.Z, facing, state.list, compassShown
     if compassShown then View.updateCompass(facing, state.list, northBearing(pawn, here)) end
     if settings.minimap then
         View.updateMap(here, settings.map_rotate and facing or View.NORTH_YAW, settings.map_range, Tiles.visible(here, reach), Tiles.SIZE, state.list, facing)
