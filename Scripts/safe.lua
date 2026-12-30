@@ -1,12 +1,4 @@
-local Safe = {}
-
-local function isValid(object) return object:IsValid() end
-
-function Safe.valid(object)
-    if object == nil then return false end
-    local ok, result = pcall(isValid, object)
-    return ok and result == true
-end
+local Safe = { valid = Hub.ui.valid }
 
 local function invoke(object, name, ...) return object[name](object, ...) end
 
