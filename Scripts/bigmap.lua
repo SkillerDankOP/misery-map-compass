@@ -314,8 +314,6 @@ local function labelBox(entry)
     return entry.width or #(entry.text or "") * font * GLYPH_SHARE, entry.height or font * LINE_FONTS
 end
 
--- WHY: labels sit right of their dots and markers cluster at bases, so a label that would cover an earlier one
--- in the marker order is hidden and its dot stays; sizes are measured again because other mods restyle text.
 local function layoutLabels(built, markers)
     for _, entry in pairs(built.dots) do
         if entry.label and measureLabel(entry) then built.labelsDirty = true end

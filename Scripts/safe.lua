@@ -1,7 +1,5 @@
 local Safe = {}
 
--- WHY: Hub.ui.valid and try(function() ... end) build a closure per call, about 80 bytes; per-frame loops made
--- MiseryMap the largest source of shared garbage. These pcall fixed functions, which allocates nothing.
 local function isValid(object) return object:IsValid() end
 
 function Safe.valid(object)

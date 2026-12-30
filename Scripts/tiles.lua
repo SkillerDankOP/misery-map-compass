@@ -134,8 +134,6 @@ local function component(pawn, target, configure)
     return capture
 end
 
--- WHY: the level keeps visible blockout boxes in the engine's white BasicShapeMaterial beside the playable ground,
--- and BaseColor captures drew them as white blocks; captures wait until they are found and hidden.
 local function findPlaceholders()
     local job = state.placeholderJob
     if job == true then return true end
@@ -183,8 +181,6 @@ local function foliage(hit)
 end
 
 local NO_IGNORED = {}
--- WHY: five ceiling traces every 0.2 s were the largest garbage source left (each fills a hit table of ~2.5 KB);
--- a player standing still under static geometry gets the same answer, so it is reused for a second.
 local SHELTER_SECONDS, STILL_DISTANCE = 1, 1
 local ceilingEnd, probeSpot = { X = 0, Y = 0, Z = 0 }, { X = 0, Y = 0, Z = 0 }
 local PROBES = { { 0, 0 }, { PROBE_OFFSET, 0 }, { -PROBE_OFFSET, 0 }, { 0, PROBE_OFFSET }, { 0, -PROBE_OFFSET } }

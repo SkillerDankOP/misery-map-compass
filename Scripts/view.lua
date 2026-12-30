@@ -230,8 +230,6 @@ local function fontKey(block)
     return valid(object) and object:GetAddress() or 0, font and font.Size or 0
 end
 
--- WHY: MiseryInterface restyles the game's text when its font setting changes, but labels copied from it keep
--- the old font; the compass and map are rebuilt when their template's font changes.
 local function restyled(hud)
     local now = os.clock()
     if not (state.compass or state.map) or now - (state.styleAt or -100) < SCREEN_CHECK_SECONDS then return false end
@@ -321,8 +319,6 @@ local function markerLabel(compass, marker)
     return entry
 end
 
--- WHY: sizes come from the label itself (other mods restyle text), measured every half second while shown, as a
--- collapsed label measures zero and remeasuring it every other tick made garbage; else from its font size.
 local function labelSize(compass, entry)
     if entry.measure and shown[entry.block] ~= false then
         entry.measure = entry.measure - 1
@@ -365,8 +361,6 @@ local function slotSpan(widget, canvas, viewHeight)
     return top, top + height
 end
 
--- WHY: the game's notification toasts can sit right under the compass; label rows a live toast would cover start
--- below it, and hide when its place cannot be read, so they never draw over it at any UI scale.
 local function toastSpan(compass)
     local toast = compass.toast
     local now = os.clock()
